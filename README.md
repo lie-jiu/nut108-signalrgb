@@ -30,6 +30,7 @@ NUT108 原厂固件有一个 VIA 自定义通道 `rgb_record`，能逐键上色�
 firmware/
   patch_nut108.py          幂等补丁脚本（给 QMK 源码打 8 处改动）
   src/signalrgb/           流式模块本体（signalrgb.c/.h/.mk）
+  stock/                   预编译固件：原厂 leku_nut108_stock.bin + 本项目 v0.1.0
 tools/
   nut108_stream.py         灯效与音乐律动（主工具）
   nut108_flash.py          WB32 DFU 刷机助手
@@ -47,9 +48,9 @@ docs/
 
 ### 1. 刷固件
 
-直接下载编译好的 `leku_nut108_signalrgb.bin`（见 Releases），或自己编（见 [firmware/README.md](firmware/README.md)）。
+直接刷仓库里的 `firmware/stock/leku_nut108_signalrgb_v0.1.0.bin`，或自己编（见 [firmware/README.md](firmware/README.md)）。
 
-刷机前**务必备份键位**，并准备好原厂固件用于回滚：
+刷机前**务必备份键位**；回滚用的原厂固件也在仓库里（`firmware/stock/leku_nut108_stock.bin`，校验值见 [firmware/stock/NOTICE.md](firmware/stock/NOTICE.md)）：
 
 ```bat
 python tools\nut108_via_dump.py -o my_keymap.json

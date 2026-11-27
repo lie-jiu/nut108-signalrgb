@@ -8,8 +8,9 @@ NUT108 用 **WB32FQ95**，bootloader 是 `wb32-dfu`。DFU 模式下的 USB ID �
 :: 1. 备份全部层的动态键位（只读，安全）
 python tools\nut108_via_dump.py -o my_keymap.json
 
-:: 2. 准备原厂固件用于回滚（见 firmware/README.md 自己编一份，或从 Releases 取）
-::    放在 dist\leku_nut108_stock.bin
+:: 2. 确认手上有原厂固件用于回滚
+::    仓库里已带一份：firmware\stock\leku_nut108_stock.bin
+::    校验值见 firmware\stock\NOTICE.md，官方从未公开发布过 bin
 ```
 
 一定要用 **USB 有线**连接 —— 无线模式下改不了动态键位，也进不了 DFU。
@@ -53,7 +54,15 @@ python tools\nut108_flash.py restore     :: 只改回 Esc
 
 ### 刷完设备不回 app
 
-WB32 bootloader 刷完常常停在 DFU 不动。**拔掉 USB、等 2 秒再插回去**即可。
+WB32 bootloader 刷完常常停在 DFU 不动（`342D:DFA0`，灯全灭）。**先别再刷一遍**，单独发一次复位就行 —— 实测比拔插更省事：
+
+```bat
+wb32-dfu-updater_cli.exe -R
+```
+
+`-R` 只是让 bootloader 复位跳转，不带 `-D` 不会写 flash。跑完 `probe` 一次，能返回握手数据就说明回到 app 模式了。
+
+如果复位后还是没动静，再拔掉 USB、等 2 秒插回去。
 
 刷入是否正确可以直接读回校验：
 
@@ -74,10 +83,12 @@ python tools\nut108_stream.py probe
 ## 回滚
 
 ```bat
-python tools\nut108_flash.py flash --bin dist\leku_nut108_stock.bin
+python tools\nut108_flash.py flash --bin firmware\stock\leku_nut108_stock.bin
 ```
 
-`stock` 是源码等价的原厂固件（`keyboards/leku/nut108/releases/` 里只有说明文字，没有官方 bin，所以需要自己编一份）。
+原厂固件随仓库带着（`firmware/stock/leku_nut108_stock.bin`，70796 字节），来源与校验值见 [firmware/stock/NOTICE.md](../firmware/stock/NOTICE.md)。厂商没有公开发布过这个 bin，所以它是从同型号机器上读回的备份。
+
+回滚只覆盖 app 区，**不会恢复 EEPROM 里的键位** —— 刷完记得 `restore-keymap` 写回备份。
 
 ## 常见问题
 

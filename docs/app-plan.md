@@ -1,5 +1,7 @@
 # NUT108 完整驱动 — 设计方案
 
+> **本文已迁移**：[lie-jiu/nut108-driver](https://github.com/lie-jiu/nut108-driver) 的 `docs/design.md` 与 `docs/plan.md` 是活文档（技术栈已定案 Rust，里程碑见 plan.md）。这里保留一份历史副本，不再更新。
+>
 > 目标：不是"音乐律动小工具"，而是 **NUT108 的一体化驱动**（对齐 [DMLit](https://github.com/MoChaPF/DMLit) 的形态）：连接状态、键位改键、灯效模式、逐键上色、音乐律动、休眠设置、托盘常驻、开机自启。
 >
 > 本文是设计稿，先定边界与顺序，再动手。
