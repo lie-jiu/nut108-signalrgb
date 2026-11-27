@@ -213,6 +213,9 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
     安静时只有最左侧低音段亮，声音越大亮区越往右推 —— 就是拾音灯该有的样子。
     """
     import numpy as np
+    import warnings
+    # Windows 回环偶发丢帧，soundcard 会刷 SoundcardRuntimeWarning，对显示无影响
+    warnings.filterwarnings("ignore", message="data discontinuity in recording")
 
     mic = _loopback_device(device_name)
     samplerate = 48000
