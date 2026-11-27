@@ -223,7 +223,7 @@ def _loopback_device(name=None):
     return sc.get_microphone(id=str(spk.name), include_loopback=True)
 
 
-def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
+def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25):
     """系统音频回环 -> 21 频段频谱柱 -> 侧灯条与主键区各列。
 
     归一化用「一个慢速全局参考电平」，而不是每段各自归一化：
@@ -319,8 +319,13 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
                 if vv < 0.005:
                     band_col.append((0, 0, 0))
                 else:
-                    # 饱和随亮去白、gamma 0.8 提亮暗部，暗段仍保留可见的基色
-                    band_col.append(hsv(band_hue[k], 0.95 - 0.70 * vv, 0.06 + 0.94 * vv ** 0.8))
+                    # 饱和度只轻微随能量下降：低频段（k 小，色相红/橙）几乎永远顶在
+                    # v=1.0，如果按 0.95-0.70v 去白，它们会常年停在 s≈0.25 的
+                    # RGB(255,191,191) —— 肉眼就是一片白。低音越响越明显。
+                    # desat 默认 0.25：v=1 时 s≈0.79，红的还是红。
+                    band_col.append(hsv(band_hue[k],
+                                        0.97 - 0.70 * desat * vv,
+                                        0.06 + 0.94 * vv ** 0.8))
 
             if compact:
                 # 只推 21 颗锚点：固件按 key_anchor 表把它们铺满 109 颗键 + 侧灯从灯
@@ -354,6 +359,8 @@ def main():
     p.add_argument("--fps", type=float, default=30)
     p.add_argument("--gain", type=float, default=1.0,
                    help="灵敏度：越大亮区越容易往右推（1.0 只亮左侧，2.0 容易推到中间，0.7 更收敛）")
+    p.add_argument("--desat", type=float, default=0.25,
+                   help="高亮时去白程度：0 = 颜色始终饱和（低音不会发白），1 = 满幅接近白色")
     args = p.parse_args()
 
     if args.mode == "probe":
@@ -403,7 +410,8 @@ def main():
         elif args.mode == "wave":
             eff_wave(d, args.seconds, fps=args.fps)
         elif args.mode == "audio":
-            eff_audio(d, args.device, fps=args.fps, seconds=args.seconds, gain=args.gain)
+            eff_audio(d, args.device, fps=args.fps, seconds=args.seconds,
+                      gain=args.gain, desat=args.desat)
     except KeyboardInterrupt:
         # 动态效果中断后画面停在半成品，交还固件更自然
         restore = args.mode in ("wave", "audio")

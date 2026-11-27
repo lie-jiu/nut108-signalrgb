@@ -96,6 +96,7 @@ python tools\nut108_stream.py off            :: 交还固件控制
 ```bat
 python tools\nut108_stream.py audio --gain 0.7    :: 更收敛，只有左边几列动
 python tools\nut108_stream.py audio --gain 1.6    :: 更灵敏，亮区容易推到中间
+python tools\nut108_stream.py audio --desat 0     :: 颜色更饱和（低频段不发白）
 python tools\nut108_stream.py audio --device "扬声器 (Realtek)"   :: 指定回环设备
 python tools\nut108_stream.py audio --fps 20      :: 降低帧率
 ```
