@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""NUT108 实时灯效 / 音乐律动（走 SignalRGB 风格的 RAM 流式通道，不写 EEPROM、不磨 flash）。
+
+需要先刷入带 signalrgb 模块的固件（_build/dist/leku_nut108_signalrgb.bin）。
+协议照 bhctsntrk/nut65-signalrgb：0x21-0x28，0x24 每包最多 9 颗灯，报告 32 字节无 report id。
+
+用法：
+    python nut108_stream.py probe                     # 握手，确认固件支持
+    python nut108_stream.py solid FF3300              # 全键盘单色（保持，Ctrl+C 退出后仍保持）
+    python nut108_stream.py rainbow                   # 静态彩虹
+    python nut108_stream.py wave                      # 流动波浪
+    python nut108_stream.py audio                     # 音乐律动（系统回环）
+    python nut108_stream.py audio --device "扬声器"    # 指定回环设备
+    python nut108_stream.py off                       # 交还固件控制
+
+设计说明：
+  * 固件的 rgb_matrix framebuffer 不会逐帧清空，所以这里只发"变化的块"（delta），
+    未变化的灯会保留上一帧颜色，30 FPS 下平均每帧只要 2-4 包。
+  * 逻辑灯 130 颗不是规则网格（109 键 + 21 侧灯条，各行长度不一），
+    所以按 SECTIONS 分段处理，绝不做 row*COLS+col 的越界寻址。
+"""
+import argparse
+import colorsys
+import math
+import sys
+import time
+
+import hid
+
+VID, PID = 0x342D, 0xE554
+USAGE_PAGE, USAGE = 0xFF60, 0x61
+REPORT = 32                 # 无 report id，写 33 字节（0x00 + 32）、读 32 字节
+LEDS_PER_PACKET = 9         # 固件上限：led_count >= 10 直接报错
+LOGICAL_LEDS = 130
+
+CMD_QMK_VERSION = 0x21
+CMD_PROTOCOL_VERSION = 0x22
+CMD_UNIQUE_ID = 0x23
+CMD_STREAM = 0x24
+CMD_ENABLE = 0x25
+CMD_DISABLE = 0x26
+CMD_TOTAL_LEDS = 0x27
+CMD_FIRMWARE_TYPE = 0x28
+
+# 逻辑灯分段：与固件 signalrgb_led_map 的排列顺序严格一致
+# 20 + 21 + 21 + 16 + 18 + 13 = 109 个按键灯，末尾 21 个是侧灯条锚点
+SECTIONS = [
+    ("fn",   0,   20),    # 顶部功能键区
+    ("num",  20,  41),    # 数字行
+    ("qwer", 41,  62),    # QWERTY 行
+    ("asdf", 62,  78),    # 主键区
+    ("zxcv", 78,  96),
+    ("bot",  96,  109),   # 底行
+    ("side", 109, 130),   # 21 段侧灯条
+]
+KEY_END = 109
+SIDE_START, SIDE_END = 109, 130
+SIDE_COUNT = SIDE_END - SIDE_START   # 21
+
+# 主键区每颗灯（逻辑索引 0..108）所属的频段号 0..20，低音在左、高音在右。
+# 由 keyboard.json 的 rgb_matrix.layout 真实 x 坐标吸附到最近的侧灯条锚点得到
+# （22 个唯一 x 列对齐 21 个锚点，x=145/146 同属 anchor#13），
+# 所以主键区每一列都跟正下方那颗侧灯同频段。
+KEY_BAND = [
+     1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,  0,  1,
+     2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,  0,  1,  2,
+     3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,  0,  2,  3,  4,
+     5,  6,  7,  8,  9, 10, 11, 12, 13, 17, 18, 19,  1,  0,  1,  2,  3,  4,  5,  6,  7,  8,
+     9, 10, 11, 15, 17, 18, 19, 20,  0,  1,  2,  5,  9, 10, 11, 13, 14, 15, 16, 17, 19,
+]
+
+
+class Device:
+    def __init__(self):
+        info = None
+        for dev in hid.enumerate(VID, PID):
+            if dev["usage_page"] == USAGE_PAGE and dev["usage"] == USAGE:
+                info = dev
+                break
+        if info is None:
+            raise SystemExit("NUT108 未找到：确认 USB 有线、且没被 VIA / SignalRGB 占用")
+        self.dev = hid.device()
+        self.dev.open_path(info["path"])
+        self.dev.set_nonblocking(0)
+        self._frame = [0] * (LOGICAL_LEDS * 3)
+        self._sent = [-1] * (LOGICAL_LEDS * 3)   # -1 保证首帧全量下发
+
+    def close(self, restore=False):
+        """restore=False 时只关句柄，让固件保持最后一帧画面。"""
+        try:
+            if restore:
+                self.disable()
+        finally:
+            self.dev.close()
+
+    # ---------------------------------------------------------------- 底层
+    def _write(self, payload):
+        buf = [0x00] + list(payload)
+        buf += [0x00] * (REPORT + 1 - len(buf))
+        self.dev.write(buf[: REPORT + 1])
+
+    def _request(self, payload, timeout_ms=200):
+        self._write(payload)
+        deadline = time.time() + timeout_ms / 1000.0
+        while time.time() < deadline:
+            r = self.dev.read(REPORT, 20)
+            if r and r[0] == payload[0]:
+                return bytes(r)
+        return None
+
+    # ---------------------------------------------------------------- 协议
+    def probe(self):
+        proto = self._request([CMD_PROTOCOL_VERSION])
+        if not proto:
+            return None
+        total = self._request([CMD_TOTAL_LEDS])
+        fwtype = self._request([CMD_FIRMWARE_TYPE])
+        return {
+            "protocol": ".".join(str(b) for b in proto[1:4]),
+            "leds": total[1] if total else None,
+            "firmware_type": fwtype[1] if fwtype else None,
+        }
+
+    def enable(self):
+        self._request([CMD_ENABLE], timeout_ms=300)
+        # 进入流模式后清空本地记录，保证第一帧全量覆盖任何残留画面
+        self._sent = [-1] * (LOGICAL_LEDS * 3)
+
+    def disable(self):
+        self._request([CMD_DISABLE], timeout_ms=300)
+
+    # ---------------------------------------------------------------- 帧
+    def set(self, index, r, g, b):
+        if index < 0 or index >= LOGICAL_LEDS:
+            return
+        base = index * 3
+        self._frame[base] = int(r) & 0xFF
+        self._frame[base + 1] = int(g) & 0xFF
+        self._frame[base + 2] = int(b) & 0xFF
+
+    def fill(self, r, g, b):
+        for i in range(LOGICAL_LEDS):
+            self.set(i, r, g, b)
+
+    def flush(self, force=False):
+        writes = 0
+        for start in range(0, LOGICAL_LEDS, LEDS_PER_PACKET):
+            count = min(LEDS_PER_PACKET, LOGICAL_LEDS - start)
+            base = start * 3
+            chunk = self._frame[base: base + count * 3]
+            if not force and chunk == self._sent[base: base + count * 3]:
+                continue
+            self._write([CMD_STREAM, start, count] + chunk)
+            self._sent[base: base + count * 3] = chunk
+            writes += 1
+        return writes
+
+
+def hsv(h, s=1.0, v=1.0):
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, v)))
+    return int(r * 255), int(g * 255), int(b * 255)
+
+
+# -------------------------------------------------------------------- 效果
+def eff_static(dev, color):
+    dev.fill(*color)
+    dev.flush(force=True)
+
+
+def eff_rainbow(dev):
+    for i in range(LOGICAL_LEDS):
+        dev.set(i, *hsv(i / LOGICAL_LEDS))
+    dev.flush(force=True)
+
+
+def eff_wave(dev, seconds=None, fps=30):
+    t0 = time.time()
+    while True:
+        t = time.time() - t0
+        # 按键区：沿逻辑序列流动的宽波
+        for i in range(KEY_END):
+            v = 0.30 + 0.70 * (0.5 + 0.5 * math.sin(t * 2.0 - i * 0.14))
+            dev.set(i, *hsv(t * 0.06 + i * 0.005, 1.0, v))
+        # 侧灯条：反向流动 + 更亮，做出"光带扫过"的观感
+        for k in range(SIDE_COUNT):
+            v = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(t * 2.4 + k * 0.45))
+            dev.set(SIDE_START + k, *hsv(t * 0.08 - k * 0.03, 1.0, v))
+        dev.flush()
+        if seconds and t > seconds:
+            return
+        time.sleep(1 / fps)
+
+
+def _loopback_device(name=None):
+    try:
+        import soundcard as sc
+    except ImportError:
+        raise SystemExit("需要 soundcard：pip install soundcard -i https://mirrors.aliyun.com/pypi/simple/")
+    if name:
+        return sc.get_microphone(id=str(name), include_loopback=True)
+    spk = sc.default_speaker()
+    return sc.get_microphone(id=str(spk.name), include_loopback=True)
+
+
+def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
+    """系统音频回环 -> 21 频段频谱柱 -> 侧灯条与主键区各列。
+
+    归一化用「一个慢速全局参考电平」，而不是每段各自归一化：
+      * 各段共享同一参考，所以低音亮、高音暗的相对形状能保住，不会每段都顶到满；
+      * 参考取自 85 分位并慢速跟随（上升 ~0.4s，下落 ~0.6 dB/s），
+        既不会被单帧尖峰顶到饱和，也不会在安静时立刻把高音段"喂"亮。
+    安静时只有最左侧低音段亮，声音越大亮区越往右推 —— 就是拾音灯该有的样子。
+    """
+    import numpy as np
+
+    mic = _loopback_device(device_name)
+    samplerate = 48000
+    blocksize = 2048          # 23.4 Hz 分辨率；1024 时低频段只剩 1 个 bin，抖动或恒零
+    freqs = np.fft.rfftfreq(blocksize, 1 / samplerate)
+    win = np.hanning(blocksize)
+    win_rms = float(np.sqrt((win ** 2).sum()))     # 让幅度与信号能量同比
+
+    bands = SIDE_COUNT
+    # 从 55 Hz 起：普通扬声器/耳机在 35-55 Hz 基本没有输出，留着只是浪费一段
+    edges = np.logspace(math.log10(55), math.log10(16000), bands + 1)
+    idx = [np.where((freqs >= edges[i]) & (freqs < edges[i + 1]))[0] for i in range(bands)]
+
+    FLOOR_DB = -78.0
+    # 动态跨度：参考电平往下多少 dB 映射到 0。跨度越小坡度越陡，越少段被点亮。
+    # gain 越大越灵敏（跨度越大，亮区越容易往右推）。
+    range_db = 20.0 * max(gain, 0.2)
+    ATTACK = 0.42                      # 参考上升速度（每帧插值比例）
+    REF_FALL = 0.60                    # 参考回落速度（dB/帧，约 18 dB/s）
+    REF_PCT = 85                       # 参考取分位，避开单段尖峰
+
+    ref_db = FLOOR_DB
+    smoothed = np.zeros(bands)
+    band_hue = [0.62 * (k / (SIDE_COUNT - 1)) for k in range(SIDE_COUNT)]
+    t0 = time.time()
+    last = t0
+
+    with mic.recorder(samplerate=samplerate, blocksize=blocksize, channels=2) as rec:
+        while True:
+            data = rec.record(numframes=blocksize)
+            mono = data.mean(axis=1)
+            spec = np.abs(np.fft.rfft(mono * win)) / win_rms * 2.0
+            rms = np.array([float(np.sqrt((spec[ix] ** 2).mean())) if len(ix) else 0.0 for ix in idx])
+            db = 20.0 * np.log10(rms + 1e-9)
+
+            # 全局参考电平：85 分位，上升快、下落慢
+            frame_ref = float(np.percentile(db, REF_PCT))
+            if frame_ref > ref_db:
+                ref_db += (frame_ref - ref_db) * ATTACK
+            else:
+                ref_db = max(frame_ref, ref_db - REF_FALL)
+            ref_db = max(ref_db, FLOOR_DB)
+
+            # 统一映射：参考电平为 1.0，向下 range_db 线性到 0
+            v = (db - ref_db + range_db) / range_db
+            v = np.clip(v, 0.0, 1.0)
+            v[db < FLOOR_DB] = 0.0
+
+            # 空间平滑（3 点），让频谱柱之间有连续过渡，消掉锯齿状的乱闪
+            if bands >= 3:
+                vp = np.pad(v, 1, mode="edge")
+                v = 0.25 * vp[:-2] + 0.5 * vp[1:-1] + 0.25 * vp[2:]
+
+            # 快起慢落，避免逐帧抖动
+            smoothed = np.maximum(v, smoothed * 0.68)
+
+            # 主键区：每一列跟正下方那颗侧灯同频段，各自独立脉动
+            band_col = [
+                hsv(band_hue[k], 0.95, 0.02 + 0.98 * float(smoothed[k]))
+                for k in range(SIDE_COUNT)
+            ]
+            for i in range(KEY_END):
+                dev.set(i, *band_col[KEY_BAND[i]])
+
+            # 侧灯条：21 段频谱柱，蓝->青->白
+            for k in range(SIDE_COUNT):
+                v2 = float(smoothed[k])
+                if v2 < 0.02:
+                    dev.set(SIDE_START + k, 0, 0, 0)
+                else:
+                    dev.set(SIDE_START + k, *hsv(0.62 - 0.30 * v2, 0.95 - 0.75 * v2, 0.25 + 0.75 * v2))
+
+            dev.flush()
+
+            now = time.time()
+            if seconds and now - t0 > seconds:
+                return
+            # 限速，FFT 比渲染快很多
+            sleep = 1.0 / fps - (now - last)
+            if sleep > 0:
+                time.sleep(sleep)
+            last = time.time()
+
+
+def main():
+    p = argparse.ArgumentParser(description="NUT108 流式灯效 / 音乐律动")
+    p.add_argument("mode", choices=["probe", "solid", "rainbow", "wave", "audio", "off"])
+    p.add_argument("color", nargs="?", default="FF3300")
+    p.add_argument("--device", help="回环设备名，默认跟随默认扬声器")
+    p.add_argument("--seconds", type=float, default=None, help="运行多久后退出（默认一直跑）")
+    p.add_argument("--fps", type=float, default=30)
+    p.add_argument("--gain", type=float, default=1.0,
+                   help="灵敏度：越大亮区越容易往右推（1.0 只亮左侧，2.0 容易推到中间，0.7 更收敛）")
+    args = p.parse_args()
+
+    if args.mode == "probe":
+        d = Device()
+        try:
+            info = d.probe()
+            if not info:
+                print("固件没有响应 0x22：还是原厂固件，需要先刷 signalrgb 版本")
+                return 1
+            print("NUT108 握手成功：", info)
+        finally:
+            d.close()
+        return 0
+
+    if args.mode == "off":
+        d = Device()
+        try:
+            d.disable()
+            print("已交还固件控制")
+        finally:
+            d.dev.close()
+        return 0
+
+    d = Device()
+    restore = False
+    try:
+        d.enable()
+        if args.mode == "solid":
+            t = args.color.lstrip("#")
+            if len(t) != 6:
+                raise SystemExit("颜色格式应为 RRGGBB，例如 FF3300")
+            eff_static(d, tuple(int(t[i:i + 2], 16) for i in (0, 2, 4)))
+            print("已上色，固件保持该画面。Ctrl+C 退出后仍然保持；要恢复固件灯效请运行 off")
+            if args.seconds:
+                time.sleep(args.seconds)
+            else:
+                while True:
+                    time.sleep(3600)
+        elif args.mode == "rainbow":
+            eff_rainbow(d)
+            print("已上彩虹，固件保持该画面。Ctrl+C 退出后仍然保持；要恢复固件灯效请运行 off")
+            if args.seconds:
+                time.sleep(args.seconds)
+            else:
+                while True:
+                    time.sleep(3600)
+        elif args.mode == "wave":
+            eff_wave(d, args.seconds, fps=args.fps)
+        elif args.mode == "audio":
+            eff_audio(d, args.device, fps=args.fps, seconds=args.seconds, gain=args.gain)
+    except KeyboardInterrupt:
+        # 动态效果中断后画面停在半成品，交还固件更自然
+        restore = args.mode in ("wave", "audio")
+    finally:
+        d.close(restore=restore)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

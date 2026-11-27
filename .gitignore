@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+
+# 本地打包产物：固件 bin、DFU 工具，走 Releases 分发，不进版本库
+dist/
+
+# 编译中间文件
+*.elf
+*.map
+*.o
+
+# 键位备份（含个人布局）
+*keymap_backup*.json
+my_keymap*.json

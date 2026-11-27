@@ -1,0 +1,4 @@
+# 只装 hidapi，不要装 hid —— 两个包都提供 `hid` 模块名，共存时 import 会失败
+hidapi>=0.14.0
+numpy>=1.24
+soundcard>=0.4.2
