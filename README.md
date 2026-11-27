@@ -8,6 +8,8 @@
 
 > 仅验证过 **USB 有线模式**。无线（2.4G / 蓝牙）下 raw HID 走的是 `md_send_raw()`，未做实测。
 
+**相关仓库**：[nut108-via](https://github.com/lie-jiu/nut108-via)（VIA 键盘定义，改键/灯效参数用 `usevia.app` 即可）· [nut108-driver](https://github.com/lie-jiu/nut108-driver)（主机侧一体化驱动，Rust 重写中）。
+
 ## 为什么需要刷固件
 
 NUT108 原厂固件有一个 VIA 自定义通道 `rgb_record`，能逐键上色，但每一笔都走 `eeprom_update_byte/block` —— 一次全键盘上色就是几百次 flash 写入，用来做动画会很快磨坏 EEPROM，而且帧率撑不到 20 FPS。
