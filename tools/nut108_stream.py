@@ -268,6 +268,12 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
             if bands >= 3:
                 vp = np.pad(v, 1, mode="edge")
                 v = 0.25 * vp[:-2] + 0.5 * vp[1:-1] + 0.25 * vp[2:]
+                # 凹陷填补：只有左右邻段都有能量时，才把中间那颗抬起来。
+                # 真实音乐在分频点、混音 EQ、房间驻波处常有 10-20 dB 的空洞，
+                # 不填就会被两侧亮段夹成一颗「黑洞」（视觉上的断层）。
+                # 用 min(左, 右) 而不是 max，所以「左暗右亮」的正常坡度不受影响。
+                vp = np.pad(v, 1, mode="edge")
+                v = np.maximum(v, np.minimum(vp[:-2], vp[2:]) * 0.9)
 
             # 快起慢落，避免逐帧抖动
             smoothed = np.maximum(v, smoothed * 0.68)
@@ -280,13 +286,19 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
             for i in range(KEY_END):
                 dev.set(i, *band_col[KEY_BAND[i]])
 
-            # 侧灯条：21 段频谱柱，蓝->青->白
+            # 侧灯条：与主键区共用同一套「按位置固定」的色相，只有亮度变化。
+            # 旧写法让色相随能量漂移（0.62 - 0.30v），一颗灯在播放中能漂移 100° 以上
+            # （段 18 实测在橙黄 115° 和深蓝 223° 之间来回变），相邻段跳变最大 54°；
+            # 能量一低就掉成深蓝 RGB(6,31,73)、感知亮度只剩 28，被两侧亮段夹住时
+            # 看起来就是「侧灯中间断了」。固定色相后相邻段跳变恒为 11°（频段步进），
+            # 低能量只是「变暗」，不会变成另一种看不到的颜色。
             for k in range(SIDE_COUNT):
-                v2 = float(smoothed[k])
-                if v2 < 0.02:
+                vv = float(smoothed[k])
+                if vv < 0.005:
                     dev.set(SIDE_START + k, 0, 0, 0)
                 else:
-                    dev.set(SIDE_START + k, *hsv(0.62 - 0.30 * v2, 0.95 - 0.75 * v2, 0.25 + 0.75 * v2))
+                    # 饱和随亮去白、gamma 0.8 提亮暗部，暗段仍保留可见的基色
+                    dev.set(SIDE_START + k, *hsv(band_hue[k], 0.95 - 0.70 * vv, 0.06 + 0.94 * vv ** 0.8))
 
             dev.flush()
 
