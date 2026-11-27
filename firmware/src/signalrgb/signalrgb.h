@@ -11,6 +11,15 @@
 // board's own mirror_map inside rgb_matrix_indicators_advanced_kb).
 #define SIGNALRGB_LOGICAL_LED_COUNT 130
 
+// Compressed mode: the host only streams the 21 anchor LEDs. The firmware
+// expands each anchor to its whole column of keys (key_anchor table) plus the
+// bar's slave LEDs. That cuts a full frame from 15 USB reports to 3, which
+// matters because the main loop (~5 ms for 130 WS2812s) can only drain about
+// 200 reports/s, while 30 fps x 15 reports needs 450.
+#define SIGNALRGB_KEY_COUNT    109
+#define SIGNALRGB_ANCHOR_START 109
+#define SIGNALRGB_ANCHOR_COUNT 21
+
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
     GET_PROTOCOL_VERSION = 0x22,
@@ -20,6 +29,7 @@ enum signalrgb_commands {
     SET_SIGNALRGB_MODE_DISABLE = 0x26,
     GET_TOTAL_LEDS = 0x27,
     GET_FIRMWARE_TYPE = 0x28,
+    SET_SIGNALRGB_COMPACT = 0x29,
 };
 
 enum signalrgb_responses {
@@ -38,3 +48,7 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length);
 bool signalrgb_is_enabled(void);
 // 接管期间每帧调用：灯效模式被切走时返回 false 并自动释放控制权。
 bool signalrgb_sync_mode(void);
+
+// 精简模式：host 只推 21 颗锚点，固件把每颗锚点铺满它那一列的按键。
+bool signalrgb_is_compact(void);
+void signalrgb_expand_compact(void);

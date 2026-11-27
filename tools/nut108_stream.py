@@ -42,6 +42,7 @@ CMD_ENABLE = 0x25
 CMD_DISABLE = 0x26
 CMD_TOTAL_LEDS = 0x27
 CMD_FIRMWARE_TYPE = 0x28
+CMD_COMPACT = 0x29          # 精简模式：只推 21 颗锚点，键区由固件铺开
 
 # 逻辑灯分段：与固件 signalrgb_led_map 的排列顺序严格一致
 # 20 + 21 + 21 + 16 + 18 + 13 = 109 个按键灯，末尾 21 个是侧灯条锚点
@@ -57,6 +58,7 @@ SECTIONS = [
 KEY_END = 109
 SIDE_START, SIDE_END = 109, 130
 SIDE_COUNT = SIDE_END - SIDE_START   # 21
+ANCHOR_COUNT = SIDE_COUNT            # 精简模式下 host 可寻址的灯数
 
 # 主键区每颗灯（逻辑索引 0..108）所属的频段号 0..20，低音在左、高音在右。
 # 由 keyboard.json 的 rgb_matrix.layout 真实 x 坐标吸附到最近的侧灯条锚点得到
@@ -83,8 +85,10 @@ class Device:
         self.dev = hid.device()
         self.dev.open_path(info["path"])
         self.dev.set_nonblocking(0)
-        self._frame = [0] * (LOGICAL_LEDS * 3)
-        self._sent = [-1] * (LOGICAL_LEDS * 3)   # -1 保证首帧全量下发
+        self.led_count = LOGICAL_LEDS
+        self.compact_mode = False
+        self._frame = [0] * (self.led_count * 3)
+        self._sent = [-1] * (self.led_count * 3)   # -1 保证首帧全量下发
 
     def close(self, restore=False):
         """restore=False 时只关句柄，让固件保持最后一帧画面。"""
@@ -125,14 +129,30 @@ class Device:
     def enable(self):
         self._request([CMD_ENABLE], timeout_ms=300)
         # 进入流模式后清空本地记录，保证第一帧全量覆盖任何残留画面
-        self._sent = [-1] * (LOGICAL_LEDS * 3)
+        self._sent = [-1] * (self.led_count * 3)
 
     def disable(self):
         self._request([CMD_DISABLE], timeout_ms=300)
 
+    def compact(self, on=True):
+        """切换精简模式：host 只推 21 颗锚点，键区由固件按列铺开。
+
+        一帧 15 包 -> 3 包。固件主循环约 5 ms（130 颗 WS2812 的刷新时间），
+        只能吞下约 200 包/s，而 30 fps 全量要 450 包/s —— 超载时就随机丢包，
+        表现为"运动越快越容易断"。返回 False 表示固件不支持（老版本）。
+        """
+        r = self._request([CMD_COMPACT, 1 if on else 0])
+        if not r or r[0] != CMD_COMPACT:
+            return False
+        self.compact_mode = bool(on)
+        self.led_count = ANCHOR_COUNT if on else LOGICAL_LEDS
+        self._frame = [0] * (self.led_count * 3)
+        self._sent = [-1] * (self.led_count * 3)
+        return True
+
     # ---------------------------------------------------------------- 帧
     def set(self, index, r, g, b):
-        if index < 0 or index >= LOGICAL_LEDS:
+        if index < 0 or index >= self.led_count:
             return
         base = index * 3
         self._frame[base] = int(r) & 0xFF
@@ -140,13 +160,13 @@ class Device:
         self._frame[base + 2] = int(b) & 0xFF
 
     def fill(self, r, g, b):
-        for i in range(LOGICAL_LEDS):
+        for i in range(self.led_count):
             self.set(i, r, g, b)
 
     def flush(self, force=False):
         writes = 0
-        for start in range(0, LOGICAL_LEDS, LEDS_PER_PACKET):
-            count = min(LEDS_PER_PACKET, LOGICAL_LEDS - start)
+        for start in range(0, self.led_count, LEDS_PER_PACKET):
+            count = min(LEDS_PER_PACKET, self.led_count - start)
             base = start * 3
             chunk = self._frame[base: base + count * 3]
             if not force and chunk == self._sent[base: base + count * 3]:
@@ -218,6 +238,15 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
     warnings.filterwarnings("ignore", message="data discontinuity in recording")
 
     mic = _loopback_device(device_name)
+
+    # 精简模式：只推 21 颗锚点（3 包/帧，约 90 包/s），键区与侧灯从灯由固件铺开。
+    # 全量要 15 包/帧 = 450 包/s，而固件主循环 ~5 ms（130 颗 WS2812）只能吞下约
+    # 200 包/s —— 超载时随机丢包，运动越快越容易「断」。
+    compact = dev.compact(True)
+    if not compact:
+        print("⚠️  固件不支持精简模式（缺少 0x29），回退到全量推送："
+              "运动快时可能丢包断灯。建议 --fps 13 或重刷固件。", file=sys.stderr)
+
     samplerate = 48000
     blocksize = 2048          # 23.4 Hz 分辨率；1024 时低频段只剩 1 个 bin，抖动或恒零
     freqs = np.fft.rfftfreq(blocksize, 1 / samplerate)
@@ -278,27 +307,31 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0):
             # 快起慢落，避免逐帧抖动
             smoothed = np.maximum(v, smoothed * 0.68)
 
-            # 主键区：每一列跟正下方那颗侧灯同频段，各自独立脉动
-            band_col = [
-                hsv(band_hue[k], 0.95, 0.02 + 0.98 * float(smoothed[k]))
-                for k in range(SIDE_COUNT)
-            ]
-            for i in range(KEY_END):
-                dev.set(i, *band_col[KEY_BAND[i]])
-
-            # 侧灯条：与主键区共用同一套「按位置固定」的色相，只有亮度变化。
+            # 21 颗锚点的颜色：色相按位置固定，只有亮度变化。
             # 旧写法让色相随能量漂移（0.62 - 0.30v），一颗灯在播放中能漂移 100° 以上
             # （段 18 实测在橙黄 115° 和深蓝 223° 之间来回变），相邻段跳变最大 54°；
             # 能量一低就掉成深蓝 RGB(6,31,73)、感知亮度只剩 28，被两侧亮段夹住时
             # 看起来就是「侧灯中间断了」。固定色相后相邻段跳变恒为 11°（频段步进），
             # 低能量只是「变暗」，不会变成另一种看不到的颜色。
+            band_col = []
             for k in range(SIDE_COUNT):
                 vv = float(smoothed[k])
                 if vv < 0.005:
-                    dev.set(SIDE_START + k, 0, 0, 0)
+                    band_col.append((0, 0, 0))
                 else:
                     # 饱和随亮去白、gamma 0.8 提亮暗部，暗段仍保留可见的基色
-                    dev.set(SIDE_START + k, *hsv(band_hue[k], 0.95 - 0.70 * vv, 0.06 + 0.94 * vv ** 0.8))
+                    band_col.append(hsv(band_hue[k], 0.95 - 0.70 * vv, 0.06 + 0.94 * vv ** 0.8))
+
+            if compact:
+                # 只推 21 颗锚点：固件按 key_anchor 表把它们铺满 109 颗键 + 侧灯从灯
+                for k in range(SIDE_COUNT):
+                    dev.set(k, *band_col[k])
+            else:
+                # 全量回退：键区每列取它正下方那颗锚点的颜色
+                for i in range(KEY_END):
+                    dev.set(i, *band_col[KEY_BAND[i]])
+                for k in range(SIDE_COUNT):
+                    dev.set(SIDE_START + k, *band_col[k])
 
             dev.flush()
 

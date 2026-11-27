@@ -21,7 +21,12 @@
 #define SIGNALRGB_REPORT_SIZE 32
 
 static bool    signalrgb_enabled = false;
+static bool    signalrgb_compact = false;
 static uint8_t response[SIGNALRGB_REPORT_SIZE];
+// 精简模式下缓存 21 颗锚点的颜色：host 推的是锚点，键区要在渲染阶段铺开。
+// 不直接读 rgb_matrix_ws2812_array，一是该符号在模块内不可见，二是渲染阶段
+// 读 framebuffer 有刷新时序风险。
+static uint8_t anchor_rgb[SIGNALRGB_ANCHOR_COUNT][3];
 
 // Wireless builds remap raw_hid_send(); this is the transport-aware sender.
 extern void replaced_hid_send(uint8_t *data, uint8_t length);
@@ -38,8 +43,33 @@ static const uint8_t signalrgb_led_map[SIGNALRGB_LOGICAL_LED_COUNT] = {
     115, 121, 127, 133, 139, 145, 150, 155, 160, 165, 170, 175, 180, 185, 190, 195, 200, 206, 212, 218, 224,
 };
 
+// 精简模式：每颗按键灯所属的侧灯条锚点（0..20），按物理 x 坐标最近吸附生成。
+// host 侧的 KEY_BAND 用同一算法，所以视觉上完全等价 —— 每列按键与正下方那颗
+// 侧灯同色。这样一帧只需推 21 颗锚点（3 包），而不是 130 颗（15 包）。
+static const uint8_t signalrgb_key_anchor[SIGNALRGB_KEY_COUNT] = {
+     1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    20,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17,
+    18, 19, 20,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20,  0,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 17,
+    18, 19,  1,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 15, 17, 18, 19,
+    20,  0,  1,  2,  5,  9, 10, 11, 13, 14, 15, 16, 17, 19,
+};
+
 bool signalrgb_is_enabled(void) {
     return signalrgb_enabled;
+}
+
+bool signalrgb_is_compact(void) {
+    return signalrgb_compact;
+}
+
+// 把 21 颗锚点的颜色铺满整个键区：每颗按键灯取它所在列那颗锚点的当前颜色。
+// 必须在 rgb_matrix_indicators_advanced_kb 里调用。
+void signalrgb_expand_compact(void) {
+    for (uint8_t i = 0; i < SIGNALRGB_KEY_COUNT; i++) {
+        const uint8_t a = signalrgb_key_anchor[i];
+        rgb_matrix_set_color(signalrgb_led_map[i], anchor_rgb[a][0], anchor_rgb[a][1], anchor_rgb[a][2]);
+    }
 }
 
 // 每帧检查一次：如果灯效模式已经不是 SIGNALRGB，说明用户按了灯效键或从 VIA
@@ -95,7 +125,8 @@ static void get_unique_identifier(void) {
 
 static void get_total_leds(void) {
     signalrgb_reset_response(GET_TOTAL_LEDS);
-    response[1] = SIGNALRGB_LOGICAL_LED_COUNT;
+    // 精简模式下 host 实际能寻址的只有 21 颗锚点
+    response[1] = signalrgb_compact ? SIGNALRGB_ANCHOR_COUNT : SIGNALRGB_LOGICAL_LED_COUNT;
     signalrgb_send_current_response();
 }
 
@@ -120,15 +151,22 @@ static void led_streaming(uint8_t *data) {
         return;
     }
 
-    if ((uint16_t)start_led + led_count > SIGNALRGB_LOGICAL_LED_COUNT) {
+    // 精简模式下只接受 0..20 的锚点索引，键区由固件自己铺开
+    const uint8_t limit = signalrgb_compact ? SIGNALRGB_ANCHOR_COUNT : SIGNALRGB_LOGICAL_LED_COUNT;
+    if ((uint16_t)start_led + led_count > limit) {
         signalrgb_error(DEVICE_ERROR_LED_BOUNDS);
         return;
     }
 
     for (uint8_t i = 0; i < led_count; i++) {
-        const uint8_t offset       = (i * 3) + 3;
-        const uint8_t physical_led = signalrgb_led_map[start_led + i];
-        rgb_matrix_set_color(physical_led, data[offset], data[offset + 1], data[offset + 2]);
+        const uint8_t offset = (i * 3) + 3;
+        const uint8_t idx    = signalrgb_compact ? (SIGNALRGB_ANCHOR_START + start_led + i) : (start_led + i);
+        rgb_matrix_set_color(signalrgb_led_map[idx], data[offset], data[offset + 1], data[offset + 2]);
+        if (signalrgb_compact) {
+            anchor_rgb[start_led + i][0] = data[offset];
+            anchor_rgb[start_led + i][1] = data[offset + 1];
+            anchor_rgb[start_led + i][2] = data[offset + 2];
+        }
     }
 }
 
@@ -140,8 +178,16 @@ static void signalrgb_mode_enable(void) {
 
 static void signalrgb_mode_disable(void) {
     signalrgb_enabled = false;
+    signalrgb_compact = false;
     rgb_matrix_reload_from_eeprom();
     signalrgb_send_response(SET_SIGNALRGB_MODE_DISABLE);
+}
+
+// 切换精简模式。开启后 host 只推 21 颗锚点（3 包/帧），固件负责铺满键区。
+static void signalrgb_set_compact(uint8_t *data) {
+    signalrgb_compact = (data[1] != 0);
+    memset(anchor_rgb, 0, sizeof(anchor_rgb));
+    signalrgb_send_response(SET_SIGNALRGB_COMPACT);
 }
 
 bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
@@ -173,6 +219,9 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
             return true;
         case GET_FIRMWARE_TYPE:
             get_firmware_type();
+            return true;
+        case SET_SIGNALRGB_COMPACT:
+            signalrgb_set_compact(data);
             return true;
         default:
             return false;

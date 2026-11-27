@@ -3,7 +3,7 @@
 给 **WEIKAV / LEKU NUT108** 三模机械键盘加一套 **RAM 流式灯效通道**：130 颗灯（109 键 + 21 段侧灯条）可由电脑实时推送颜色，30 FPS，**不写 EEPROM、不磨损 flash**。附带一个系统音频频谱模式，让侧灯条和主键区变成拾音灯。
 
 - 固件侧：照 [bhctsntrk/nut65-signalrgb](https://github.com/bhctsntrk/nut65-signalrgb) 的流式补丁结构，移植到 NUT108 的灯表与无线架构
-- 协议：SignalRGB 兼容（`0x21`–`0x28`），所以理论上也能被 SignalRGB + 通用插件驱动
+- 协议：SignalRGB 兼容（`0x21`–`0x28`），加一条自用的精简推流命令 `0x29`，所以理论上也能被 SignalRGB + 通用插件驱动
 - 主机侧：纯 Python，`hidapi` + `numpy` + `soundcard`，无额外运行时
 
 > 仅验证过 **USB 有线模式**。无线（2.4G / 蓝牙）下 raw HID 走的是 `md_send_raw()`，未做实测。
@@ -14,9 +14,15 @@ NUT108 原厂固件有一个 VIA 自定义通道 `rgb_record`，能逐键上色�
 
 这个补丁加的是另一条路：新增一个空的自定义灯效 `SIGNALRGB`，raw HID 收到 `0x24` 包时**直接写 rgb_matrix 的 ws2812 帧缓冲**，effect 本身不重绘。于是：
 
-- 每帧只发变化的灯（delta），30 FPS 平均 2–4 个包
+- 每帧只发变化的灯（delta），静态画面 30 FPS 平均 2–4 个包
 - 完全不碰 flash
 - 侧灯条的 99 颗"从灯"由固件里新增的 `nut108_mirror_leds()` 从 21 个锚点复制，主机只需推 130 颗逻辑灯
+
+### 带宽：为什么满屏动画会"断"
+
+130 颗 WS2812 每颗 1.25 µs，刷一轮 4.9 ms，主循环因此约 5 ms，raw HID 实际吞吐上限 **~200 包/s**。全量模式满屏动画一帧 15 包，30 fps 就是 450 包/s —— 超载时固件随机丢包，表现就是**动作越快越容易断**，慢速静态画面完全正常。
+
+`0x29` 精简模式把主机侧一帧压到 3 包（只推 21 个频段锚点，键区由固件按 x 坐标铺开），30 fps 只需 90 包/s，占用不到一半带宽。`audio` 模式默认自动开启，老固件会自动回退全量并提示。
 
 ## 目录
 
@@ -32,7 +38,7 @@ tools/
   diag_audio.py            频谱能量实测诊断
   sim_audio.py             归一化算法离线验证
 docs/
-  protocol.md              0x21–0x28 协议与 130 灯映射表
+  protocol.md              0x21–0x29 协议与 130 灯映射表
   audio.md                 音乐律动的算法与调参
   flashing.md              DFU 驱动、刷机、回滚
 ```

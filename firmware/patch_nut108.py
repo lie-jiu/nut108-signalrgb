@@ -102,6 +102,10 @@ def patch_nut108_c(c, base):
     guard = """#ifdef SIGNALRGB_SUPPORT_ENABLE
     // SignalRGB 接管时，先补一次镜像，再跳过厂商的电池/无线/Caps 覆盖层。
     if (signalrgb_sync_mode()) {
+        // 精简模式：host 只推了 21 颗锚点，键区由这里按列铺开
+        if (signalrgb_is_compact()) {
+            signalrgb_expand_compact();
+        }
         nut108_mirror_leds();
         return true;
     }
