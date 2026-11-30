@@ -74,18 +74,28 @@ jobs:
           ELF=$(find .build -name "leku_nut108_default.elf" | head -1)
           BIN=$(find .build -name "leku_nut108_default.bin" | head -1)
           test -n "$ELF" && test -n "$BIN"
+          mkdir -p ../out ../out-debug
+          cp "$BIN" "../out/leku_nut108_signalrgb_v${VERSION}.bin"
+          cp "$ELF" ../out-debug/leku_nut108_default.elf
+          arm-none-eabi-nm "$ELF" > ../out-debug/symbols.txt 2>&1 || echo "nm failed: $?" > ../out-debug/symbols.txt
+          grep -iE "signalrgb|rgbr_play" ../out-debug/symbols.txt || true
           for sym in SIGNALRGB srgb_raw_hid_rx signalrgb_sync_mode signalrgb_expand_compact; do
-            arm-none-eabi-nm "$ELF" | grep -q " T $sym$" || { echo "::error::missing symbol $sym"; exit 1; }
+            grep -q " T $sym$" ../out-debug/symbols.txt || { echo "::error::missing symbol $sym"; exit 1; }
           done
           arm-none-eabi-size "$ELF"
-          OUT="../out/leku_nut108_signalrgb_v${VERSION}.bin"
-          mkdir -p ../out && cp "$BIN" "$OUT"
-          cd ../out && sha256sum "$(basename "$OUT")" > SHA256SUMS.txt && cat SHA256SUMS.txt
+          cd ../out && sha256sum "leku_nut108_signalrgb_v${VERSION}.bin" > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: firmware-v${{ env.VERSION }}
           path: out/*
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-v${{ env.VERSION }}
+          path: out-debug/*
 
   release:
     needs: build
