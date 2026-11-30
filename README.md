@@ -3,7 +3,7 @@
 给 **WEIKAV / LEKU NUT108** 三模机械键盘加一套 **RAM 流式灯效通道**：130 颗灯（109 键 + 21 段侧灯条）可由电脑实时推送颜色，30 FPS，**不写 EEPROM、不磨损 flash**。附带一个系统音频频谱模式，让侧灯条和主键区变成拾音灯。
 
 - 固件侧：照 [bhctsntrk/nut65-signalrgb](https://github.com/bhctsntrk/nut65-signalrgb) 的流式补丁结构，移植到 NUT108 的灯表与无线架构
-- 协议：SignalRGB 兼容（`0x21`–`0x28`），加一条自用的精简推流命令 `0x29`，所以理论上也能被 SignalRGB + 通用插件驱动
+- 协议：SignalRGB 兼容（`0x21`–`0x28`），加两条自用命令——精简推流 `0x29`、帧提交 `0x2A`（固件 69.0.1 起），所以理论上也能被 SignalRGB + 通用插件驱动
 - 主机侧：纯 Python，`hidapi` + `numpy` + `soundcard`，无额外运行时
 
 > 仅验证过 **USB 有线模式**。无线（2.4G / 蓝牙）下 raw HID 走的是 `md_send_raw()`，未做实测。
@@ -32,7 +32,7 @@ NUT108 原厂固件有一个 VIA 自定义通道 `rgb_record`，能逐键上色�
 
 早期文档的"~200 包/s 吞吐墙、burst 丢 34%/66%"是肉眼数灯的误判，**已推翻**。快动画"断"的真凶是**帧撕裂**：全量一帧 15 包要 ~15 ms 发完，flush 快照到的是半成品帧缓冲，相邻灯处于不同动画相位。
 
-`0x29` 精简模式一帧只推 21 个频段锚点（3 包 ~3 ms，近似原子提交），键区由固件按 x 坐标铺开——它治好"断"靠的是原子性，不是省带宽。`audio` 模式默认自动开启，老固件会自动回退全量并提示。
+`0x29` 精简模式一帧只推 21 个频段锚点（3 包 ~3 ms），键区由固件按 x 坐标铺开——它治好"断"靠的是缩短撕裂窗口，不是省带宽。**69.0.1 起新增 `0x2A` 帧提交**：锚点先进 shadow 缓冲，提交时才整帧换入显示，flush 快照只会落在完整帧边界，3 包传输窗口的残余撕裂（快退时"中间断"）彻底消除。`audio` 模式默认自动开启，老固件会自动回退全量并提示。
 
 ## 目录
 
@@ -58,7 +58,7 @@ docs/
 
 ### 1. 刷固件
 
-直接刷仓库里的 `firmware/stock/leku_nut108_signalrgb_v0.1.0.bin`，或自己编（见 [firmware/README.md](firmware/README.md)）。
+直接刷仓库里的 `firmware/stock/leku_nut108_signalrgb_v0.1.0.bin`，或到 **Releases** 下载 CI 构建的 69.x 版本（带 `-rc` 后缀的是预发行版），或自己编（见 [firmware/README.md](firmware/README.md)）。
 
 刷机前**务必备份键位**；回滚用的原厂固件也在仓库里（`firmware/stock/leku_nut108_stock.bin`，校验值见 [firmware/stock/NOTICE.md](firmware/stock/NOTICE.md)）：
 
@@ -80,7 +80,7 @@ pip install -r requirements.txt
 ### 3. 用
 
 ```bat
-python tools\nut108_stream.py probe          :: 握手，应返回 protocol 1.0.6 / leds 130
+python tools\nut108_stream.py probe          :: 握手，应返回 protocol 1.0.6 / fw 69.0.1 / leds 130
 python tools\nut108_stream.py solid FF3300   :: 全键盘单色（退出后画面保持）
 python tools\nut108_stream.py rainbow        :: 静态彩虹
 python tools\nut108_stream.py wave           :: 流动波浪

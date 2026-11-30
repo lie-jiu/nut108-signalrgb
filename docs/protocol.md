@@ -27,7 +27,7 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 
 | 命令 | 名称 | 请求 | 响应 |
 |---|---|---|---|
-| `0x21` | GET_QMK_VERSION | `[0x21]` | `[0x21, 0, 0, 0]` |
+| `0x21` | GET_QMK_VERSION | `[0x21]` | `[0x21, 69, 0, 1]`（本项目固件自有版本，见下） |
 | `0x22` | GET_PROTOCOL_VERSION | `[0x22]` | `[0x22, 1, 0, 6]`（1.0.6） |
 | `0x23` | GET_UNIQUE_IDENTIFIER | `[0x23]` | `[0x23, 0, 0, 0]` |
 | `0x24` | STREAM_RGB_DATA | 见下 | 仅出错时回 |
@@ -36,8 +36,9 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 | `0x27` | GET_TOTAL_LEDS | `[0x27]` | `[0x27, 130]` |
 | `0x28` | GET_FIRMWARE_TYPE | `[0x28]` | `[0x28, 2]`（2 = VIA 风格） |
 | `0x29` | SET_SIGNALRGB_COMPACT | `[0x29, on]` | `[0x29]`（`on` = 0 关闭 / 1 开启） |
+| `0x2A` | SIGNALRGB_FRAME_COMMIT | `[0x2A]` | 无响应（同 `0x24` 语义），compact 下 shadow→active 整帧提交 |
 
-`0x29` 是本项目扩展（nut65 没有）。老固件不认识这条命令，会走 VIA 的默认分支或直接无响应 —— 主机据此判断是否需要回退全量推流。
+`0x29`、`0x2A` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支或直接无响应 —— 主机据此判断是否需要回退全量推流。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.0.1；0.1.0 及更早返回全 0），主机用它判定 `0x2A` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
 
 ### 0x24 推流
 
@@ -75,6 +76,12 @@ LED 索引是**逻辑顺序**（见下节），不是物理 `g_led_config` 索�
 | compact | 21 | 3 | ~3 ms（近似原子） | 90 包/s |
 
 关闭 compact（`[0x29, 0]`）后索引恢复 0–129 全量语义，可以在运行中随时切回。
+
+### 0x2A 帧提交（69.0.1 起）
+
+compact 一帧虽是 3 包，但包与包之间隔 ~1 ms USB 轮询；若 flush 快照恰好落在这 ~3 ms 窗口内，显示的就是「左 1/3 新帧 + 右 2/3 旧帧」。频谱快速回落时表现为灯条约 40% 处（段 8|9 边界）瞬间断裂——左边已暗、右边还亮。
+
+69.0.1 的修复：compact 模式下 `0x24` 只写 shadow 缓存，主机一帧发完后追加 `[0x2A]`，固件把 shadow 整帧换入 active，`expand_compact`/镜像只读 active —— flush 快照永远落在完整帧边界。未收到过 `0x2A` 的旧主机会回退逐包立即生效的原行为（shadow 同时同步进 active），所以老工具配新固件也不会花屏。
 
 ### 状态同步
 
@@ -133,3 +140,4 @@ if (rgb_matrix_config.mode != RGB_MATRIX_CUSTOM_SIGNALRGB) {
 | 发送函数 | `raw_hid_send` | **`replaced_hid_send`**（无线架构需要） |
 | 状态同步 | 无 | **`signalrgb_sync_mode()`**，用户切走灯效自动释放 |
 | 侧灯镜像 | 无 | **`nut108_mirror_leds()`** + `mirror_map[99]` |
+| 帧提交 | 无 | **`0x2A`**（69.0.1 起），compact 帧原子 |

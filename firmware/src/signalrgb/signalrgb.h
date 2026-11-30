@@ -21,6 +21,12 @@
 #define SIGNALRGB_ANCHOR_START 109
 #define SIGNALRGB_ANCHOR_COUNT 21
 
+// 本项目改版固件的自有版本号，通过 GET_QMK_VERSION(0x21) 上报。
+// 69.x.y 是本通道的语义，与 QMK 上游版本无关；SignalRGB 插件兼容性看 0x22。
+#define SIGNALRGB_FW_VERSION_MAJOR 69
+#define SIGNALRGB_FW_VERSION_MINOR 0
+#define SIGNALRGB_FW_VERSION_PATCH 1
+
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
     GET_PROTOCOL_VERSION = 0x22,
@@ -31,6 +37,7 @@ enum signalrgb_commands {
     GET_TOTAL_LEDS = 0x27,
     GET_FIRMWARE_TYPE = 0x28,
     SET_SIGNALRGB_COMPACT = 0x29,
+    SIGNALRGB_FRAME_COMMIT = 0x2A,
 };
 
 enum signalrgb_responses {

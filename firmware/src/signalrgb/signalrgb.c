@@ -22,11 +22,16 @@
 
 static bool    signalrgb_enabled = false;
 static bool    signalrgb_compact = false;
+static bool    signalrgb_atomic  = false;
 static uint8_t response[SIGNALRGB_REPORT_SIZE];
 // 精简模式下缓存 21 颗锚点的颜色：host 推的是锚点，键区要在渲染阶段铺开。
 // 不直接读 rgb_matrix_ws2812_array，一是该符号在模块内不可见，二是渲染阶段
 // 读 framebuffer 有刷新时序风险。
+// anchor_rgb 是 active（每帧 flush 唯一可见的），anchor_shadow 是 staging：
+// 原子模式下 0x24 只进 shadow，0x2A 提交时才整帧换入 active —— 保证 flush
+// 快照永远落在完整帧边界，消除快退时「左 1/3 新帧 + 右 2/3 旧帧」的撕裂。
 static uint8_t anchor_rgb[SIGNALRGB_ANCHOR_COUNT][3];
+static uint8_t anchor_shadow[SIGNALRGB_ANCHOR_COUNT][3];
 
 // Wireless builds remap raw_hid_send(); this is the transport-aware sender.
 extern void replaced_hid_send(uint8_t *data, uint8_t length);
@@ -63,9 +68,13 @@ bool signalrgb_is_compact(void) {
     return signalrgb_compact;
 }
 
-// 把 21 颗锚点的颜色铺满整个键区：每颗按键灯取它所在列那颗锚点的当前颜色。
-// 必须在 rgb_matrix_indicators_advanced_kb 里调用。
+// 把 21 颗锚点（active 缓存）铺到锚点物理灯 + 109 颗按键灯。
+// 必须在 rgb_matrix_indicators_advanced_kb 里调用（flush 快照之前）。
 void signalrgb_expand_compact(void) {
+    for (uint8_t a = 0; a < SIGNALRGB_ANCHOR_COUNT; a++) {
+        rgb_matrix_set_color(signalrgb_led_map[SIGNALRGB_ANCHOR_START + a], anchor_rgb[a][0],
+                             anchor_rgb[a][1], anchor_rgb[a][2]);
+    }
     for (uint8_t i = 0; i < SIGNALRGB_KEY_COUNT; i++) {
         const uint8_t a = signalrgb_key_anchor[i];
         rgb_matrix_set_color(signalrgb_led_map[i], anchor_rgb[a][0], anchor_rgb[a][1], anchor_rgb[a][2]);
@@ -101,9 +110,11 @@ static void signalrgb_send_response(uint8_t command) {
 
 static void get_qmk_version(void) {
     signalrgb_reset_response(GET_QMK_VERSION);
-    response[1] = 0;
-    response[2] = 0;
-    response[3] = 0;
+    // 本项目改版固件自有版本（69.x.y），与上游 QMK 版本无关；
+    // SignalRGB 兼容性判定走 0x22 的协议版本，不受影响。
+    response[1] = SIGNALRGB_FW_VERSION_MAJOR;
+    response[2] = SIGNALRGB_FW_VERSION_MINOR;
+    response[3] = SIGNALRGB_FW_VERSION_PATCH;
     signalrgb_send_current_response();
 }
 
@@ -160,14 +171,29 @@ static void led_streaming(uint8_t *data) {
 
     for (uint8_t i = 0; i < led_count; i++) {
         const uint8_t offset = (i * 3) + 3;
-        const uint8_t idx    = signalrgb_compact ? (SIGNALRGB_ANCHOR_START + start_led + i) : (start_led + i);
-        rgb_matrix_set_color(signalrgb_led_map[idx], data[offset], data[offset + 1], data[offset + 2]);
         if (signalrgb_compact) {
-            anchor_rgb[start_led + i][0] = data[offset];
-            anchor_rgb[start_led + i][1] = data[offset + 1];
-            anchor_rgb[start_led + i][2] = data[offset + 2];
+            const uint8_t a = start_led + i;
+            anchor_shadow[a][0] = data[offset];
+            anchor_shadow[a][1] = data[offset + 1];
+            anchor_shadow[a][2] = data[offset + 2];
+            // 未收到过 0x2A 的旧主机：保持逐包立即生效的原行为
+            if (!signalrgb_atomic) {
+                memcpy(anchor_rgb[a], anchor_shadow[a], 3);
+            }
+        } else {
+            rgb_matrix_set_color(signalrgb_led_map[start_led + i], data[offset], data[offset + 1], data[offset + 2]);
         }
     }
+}
+
+// 0x2A 帧提交（仅 compact 有意义）：shadow 整帧换入 active。
+// 不回响应，语义与 0x24 相同。
+static void signalrgb_frame_commit(void) {
+    if (!signalrgb_compact) {
+        return;
+    }
+    signalrgb_atomic = true;
+    memcpy(anchor_rgb, anchor_shadow, sizeof(anchor_rgb));
 }
 
 static void signalrgb_mode_enable(void) {
@@ -179,14 +205,18 @@ static void signalrgb_mode_enable(void) {
 static void signalrgb_mode_disable(void) {
     signalrgb_enabled = false;
     signalrgb_compact = false;
+    signalrgb_atomic  = false;
     rgb_matrix_reload_from_eeprom();
     signalrgb_send_response(SET_SIGNALRGB_MODE_DISABLE);
 }
 
 // 切换精简模式。开启后 host 只推 21 颗锚点（3 包/帧），固件负责铺满键区。
+// 同时清掉上一轮的缓冲与原子标志——主机若支持帧提交，首个 0x2A 会重新启用。
 static void signalrgb_set_compact(uint8_t *data) {
     signalrgb_compact = (data[1] != 0);
+    signalrgb_atomic  = false;
     memset(anchor_rgb, 0, sizeof(anchor_rgb));
+    memset(anchor_shadow, 0, sizeof(anchor_shadow));
     signalrgb_send_response(SET_SIGNALRGB_COMPACT);
 }
 
@@ -222,6 +252,9 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
             return true;
         case SET_SIGNALRGB_COMPACT:
             signalrgb_set_compact(data);
+            return true;
+        case SIGNALRGB_FRAME_COMMIT:
+            signalrgb_frame_commit();
             return true;
         default:
             return false;

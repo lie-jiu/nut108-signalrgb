@@ -43,6 +43,7 @@ CMD_DISABLE = 0x26
 CMD_TOTAL_LEDS = 0x27
 CMD_FIRMWARE_TYPE = 0x28
 CMD_COMPACT = 0x29          # 精简模式：只推 21 颗锚点，键区由固件铺开
+CMD_COMMIT = 0x2A           # 帧提交：compact 下 shadow→active 整帧换入（固件 >= 69.0.1）
 
 # 逻辑灯分段：与固件 signalrgb_led_map 的排列顺序严格一致
 # 20 + 21 + 21 + 16 + 18 + 13 = 109 个按键灯，末尾 21 个是侧灯条锚点
@@ -87,6 +88,8 @@ class Device:
         self.dev.set_nonblocking(0)
         self.led_count = LOGICAL_LEDS
         self.compact_mode = False
+        self.fw_version = (0, 0, 0)     # 改版固件自有版本（69.x.y），原厂为 (0,0,0)
+        self.supports_commit = False
         self._frame = [0] * (self.led_count * 3)
         self._sent = [-1] * (self.led_count * 3)   # -1 保证首帧全量下发
 
@@ -120,8 +123,11 @@ class Device:
             return None
         total = self._request([CMD_TOTAL_LEDS])
         fwtype = self._request([CMD_FIRMWARE_TYPE])
+        ver = self._request([CMD_QMK_VERSION])
+        fw = tuple(ver[1:4]) if ver and ver[0] == CMD_QMK_VERSION else (0, 0, 0)
         return {
             "protocol": ".".join(str(b) for b in proto[1:4]),
+            "fw": ".".join(str(b) for b in fw),
             "leds": total[1] if total else None,
             "firmware_type": fwtype[1] if fwtype else None,
         }
@@ -130,6 +136,9 @@ class Device:
         self._request([CMD_ENABLE], timeout_ms=300)
         # 进入流模式后清空本地记录，保证第一帧全量覆盖任何残留画面
         self._sent = [-1] * (self.led_count * 3)
+        ver = self._request([CMD_QMK_VERSION], timeout_ms=300)
+        self.fw_version = tuple(ver[1:4]) if ver and ver[0] == CMD_QMK_VERSION else (0, 0, 0)
+        self.supports_commit = self.fw_version[0] == 69
 
     def disable(self):
         self._request([CMD_DISABLE], timeout_ms=300)
@@ -174,6 +183,9 @@ class Device:
             self._write([CMD_STREAM, start, count] + chunk)
             self._sent[base: base + count * 3] = chunk
             writes += 1
+        # compact 帧尾提交：固件把 shadow 整帧换入 active，flush 快照只落在完整帧边界
+        if writes and self.compact_mode and self.supports_commit:
+            self._write([CMD_COMMIT])
         return writes
 
 
