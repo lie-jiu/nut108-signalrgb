@@ -63,6 +63,9 @@ jobs:
       - name: Compile
         run: |
           cd qmk_firmware
+          # qmk_cli 镜像的 qmk 工具环境不含本 fork 树 pin 的 python 依赖，先装进它的解释器
+          /opt/uv/tools/qmk/bin/python3 -m pip install -q -r requirements.txt \
+            || python3 -m pip install -q -r requirements.txt
           make leku/nut108:default
 
       - name: Verify symbols and package
