@@ -104,6 +104,7 @@ jobs:
     env:
       QMK_REF: 8e8ae400b32329d3e4e1d0c109406b5ce89acd23
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: firmware-${{ github.ref_name }}
@@ -118,4 +119,4 @@ jobs:
           case "$TAG" in
             *-*) FLAGS="--prerelease"; NOTES="${NOTES}"$'\n\n'"预发行版：供刷机验证，确认无误后打无后缀 tag 转正式。" ;;
           esac
-          gh release create "$TAG" out/* ${FLAGS} -t "NUT108 SignalRGB firmware $TAG" -n "$NOTES"
+          gh release create "$TAG" out/* ${FLAGS} -R "$GITHUB_REPOSITORY" -t "NUT108 SignalRGB firmware $TAG" -n "$NOTES"
