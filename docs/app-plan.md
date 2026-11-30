@@ -26,7 +26,7 @@
 | [pk-vishnu/lazersync](https://github.com/pk-vishnu/lazersync) | Python，5★，WIP | 思路相同但功能更浅：只发"每段亮几行"，无 GUI、无配色、无 delta | 验证了 Python + FFT + raw HID 这条路可行 |
 | [kolbenhans/audio-visualizer-gui](https://github.com/kolbenhans/audio-visualizer-gui) | Rust/egui | 不能：走 VIA/Vial 的 `key_colors` 模块，音频靠 Linux 的 `pactl/parec`，Windows 无采集 | 功能分组方式（音频 / 壁纸取色 / 屏幕取色） |
 | [lie-jiu/nut108-via](https://github.com/lie-jiu/nut108-via) | JSON | **直接用**：109 键的 `row,col` + `x/y/w/h` + 键码表 + 自定义键码，正是界面需要的键位数据 | 键位页的数据源，不用手画 |
-| SignalRGB + qmk2srgb | 商业软件 | 不能：全量 130 灯推流，30–60 fps 会撞 200 包/s 的带宽墙，且不认识我们的 `0x29` compact | — |
+| SignalRGB + qmk2srgb | 商业软件 | 不能：不认识我们的 `0x29` compact，全量推流快动画有帧撕裂（带宽本身够，2026-11-30 实测 1000 包/s 零丢包） | — |
 
 一句话：**外壳可以照着 DMLit 做，协议层反而是我们自己最熟的部分。**
 

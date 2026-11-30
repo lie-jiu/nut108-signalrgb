@@ -137,9 +137,9 @@ class Device:
     def compact(self, on=True):
         """切换精简模式：host 只推 21 颗锚点，键区由固件按列铺开。
 
-        一帧 15 包 -> 3 包。固件主循环约 5 ms（130 颗 WS2812 的刷新时间），
-        只能吞下约 200 包/s，而 30 fps 全量要 450 包/s —— 超载时就随机丢包，
-        表现为"运动越快越容易断"。返回 False 表示固件不支持（老版本）。
+        一帧 15 包 -> 3 包。全量一帧 ~15 ms 发完，跨过固件 16 ms 的 flush
+        快照周期，快动画会撕裂（"断"的真凶，非丢包——实测 1000 包/s 零丢包）；
+        compact 3 包 ~3 ms 近似原子提交。返回 False 表示固件不支持（老版本）。
         """
         r = self._request([CMD_COMPACT, 1 if on else 0])
         if not r or r[0] != CMD_COMPACT:
@@ -239,13 +239,12 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25)
 
     mic = _loopback_device(device_name)
 
-    # 精简模式：只推 21 颗锚点（3 包/帧，约 90 包/s），键区与侧灯从灯由固件铺开。
-    # 全量要 15 包/帧 = 450 包/s，而固件主循环 ~5 ms（130 颗 WS2812）只能吞下约
-    # 200 包/s —— 超载时随机丢包，运动越快越容易「断」。
+    # 精简模式：只推 21 颗锚点（3 包/帧 ~3 ms，近似原子提交），键区与侧灯从灯由固件铺开。
+    # 全量 15 包/帧 ~15 ms，跨 16 ms flush 快照周期 → 快动画帧撕裂（实测不丢包）。
     compact = dev.compact(True)
     if not compact:
         print("⚠️  固件不支持精简模式（缺少 0x29），回退到全量推送："
-              "运动快时可能丢包断灯。建议 --fps 13 或重刷固件。", file=sys.stderr)
+              "不丢包，但快动画可能有撕裂感。建议重刷固件。", file=sys.stderr)
 
     samplerate = 48000
     blocksize = 2048          # 23.4 Hz 分辨率；1024 时低频段只剩 1 个 bin，抖动或恒零

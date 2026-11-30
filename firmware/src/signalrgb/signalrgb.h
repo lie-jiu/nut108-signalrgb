@@ -7,15 +7,16 @@
 #include <stdint.h>
 
 // One logical LED per visual position: 109 key LEDs
-// + 21 light-bar anchor LEDs (the bar's 78 slave LEDs are mirrored by the
+// + 21 light-bar anchor LEDs (the bar's 99 slave LEDs are mirrored by the
 // board's own mirror_map inside rgb_matrix_indicators_advanced_kb).
 #define SIGNALRGB_LOGICAL_LED_COUNT 130
 
 // Compressed mode: the host only streams the 21 anchor LEDs. The firmware
 // expands each anchor to its whole column of keys (key_anchor table) plus the
-// bar's slave LEDs. That cuts a full frame from 15 USB reports to 3, which
-// matters because the main loop (~5 ms for 130 WS2812s) can only drain about
-// 200 reports/s, while 30 fps x 15 reports needs 450.
+// bar's slave LEDs. That cuts a full frame from 15 USB reports (~15 ms, spans
+// the 16 ms flush snapshot -> visible tearing on fast animation) to 3 (~3 ms,
+// near-atomic). Measured 2026-11-30: no packet loss even at 1000 reports/s;
+// tearing, not bandwidth, was the original "broken animation" symptom.
 #define SIGNALRGB_KEY_COUNT    109
 #define SIGNALRGB_ANCHOR_START 109
 #define SIGNALRGB_ANCHOR_COUNT 21
