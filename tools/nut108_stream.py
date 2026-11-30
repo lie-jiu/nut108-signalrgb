@@ -235,14 +235,20 @@ def _loopback_device(name=None):
     return sc.get_microphone(id=str(spk.name), include_loopback=True)
 
 
-def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25):
+def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25,
+              record=None, floor=0.0, tilt=16.0, peak=1.0):
     """系统音频回环 -> 21 频段频谱柱 -> 侧灯条与主键区各列。
 
     归一化用「一个慢速全局参考电平」，而不是每段各自归一化：
       * 各段共享同一参考，所以低音亮、高音暗的相对形状能保住，不会每段都顶到满；
       * 参考取自 85 分位并慢速跟随（上升 ~0.4s，下落 ~0.6 dB/s），
         既不会被单帧尖峰顶到饱和，也不会在安静时立刻把高音段"喂"亮。
-    安静时只有最左侧低音段亮，声音越大亮区越往右推 —— 就是拾音灯该有的样子。
+
+    低频 shelf 补偿（--tilt，默认 16dB）：流行曲低频段比全局参考高 20-40dB，
+    不补偿的话左 6 段常年削顶（26%）、中右段全被压暗。段 0-6 满量削减、
+    段 12 归零，且 85 分位参考也在**倾斜后**的谱上取——否则参考仍被低音
+    拽高，中段亮不起来。实测（同一 60s 录音回放）：右 8 段活动占比
+    15% -> 70%，左 6 段削顶只剩最低段 16%（底鼓冲感）。
     """
     import numpy as np
     import warnings
@@ -276,10 +282,14 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25)
     ATTACK = 0.42                      # 参考上升速度（每帧插值比例）
     REF_FALL = 0.60                    # 参考回落速度（dB/帧，约 18 dB/s）
     REF_PCT = 85                       # 参考取分位，避开单段尖峰
+    # 低频 shelf：段 0-6 满量削减 tilt dB，段 12 起归零
+    cut = np.array([tilt if k <= 6 else max(0.0, tilt * (12 - k) / 6)
+                    for k in range(bands)])
 
     ref_db = FLOOR_DB
     smoothed = np.zeros(bands)
     band_hue = [0.62 * (k / (SIDE_COUNT - 1)) for k in range(SIDE_COUNT)]
+    rec_rows = []
     t0 = time.time()
     last = t0
 
@@ -291,16 +301,16 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25)
             rms = np.array([float(np.sqrt((spec[ix] ** 2).mean())) if len(ix) else 0.0 for ix in idx])
             db = 20.0 * np.log10(rms + 1e-9)
 
-            # 全局参考电平：85 分位，上升快、下落慢
-            frame_ref = float(np.percentile(db, REF_PCT))
+            # 全局参考电平：85 分位（在 shelf 补偿后的谱上取），上升快、下落慢
+            frame_ref = float(np.percentile(db - cut, REF_PCT))
             if frame_ref > ref_db:
                 ref_db += (frame_ref - ref_db) * ATTACK
             else:
                 ref_db = max(frame_ref, ref_db - REF_FALL)
             ref_db = max(ref_db, FLOOR_DB)
 
-            # 统一映射：参考电平为 1.0，向下 range_db 线性到 0
-            v = (db - ref_db + range_db) / range_db
+            # 统一映射：参考电平为 1.0，向下 range_db 线性到 0（含 shelf 补偿）
+            v = (db - cut - ref_db + range_db) / range_db
             v = np.clip(v, 0.0, 1.0)
             v[db < FLOOR_DB] = 0.0
 
@@ -317,6 +327,11 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25)
 
             # 快起慢落，避免逐帧抖动
             smoothed = np.maximum(v, smoothed * 0.68)
+            # 时间平滑后再桥接一次：快退时会出现「k-1 靠衰减尾巴还亮、
+            # k 从没亮过、k+1 新起」的三明治——平滑前的凹陷填补管不到这种
+            # 由衰减尾巴造成的断层，这里按邻位最小值 ×0.85 抬起来。
+            vp = np.pad(smoothed, 1, mode="edge")
+            smoothed = np.maximum(smoothed, np.minimum(vp[:-2], vp[2:]) * 0.85)
 
             # 21 颗锚点的颜色：色相按位置固定，只有亮度变化。
             # 旧写法让色相随能量漂移（0.62 - 0.30v），一颗灯在播放中能漂移 100° 以上
@@ -327,16 +342,15 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25)
             band_col = []
             for k in range(SIDE_COUNT):
                 vv = float(smoothed[k])
-                if vv < 0.005:
-                    band_col.append((0, 0, 0))
-                else:
-                    # 饱和度只轻微随能量下降：低频段（k 小，色相红/橙）几乎永远顶在
-                    # v=1.0，如果按 0.95-0.70v 去白，它们会常年停在 s≈0.25 的
-                    # RGB(255,191,191) —— 肉眼就是一片白。低音越响越明显。
-                    # desat 默认 0.25：v=1 时 s≈0.79，红的还是红。
-                    band_col.append(hsv(band_hue[k],
-                                        0.97 - 0.70 * desat * vv,
-                                        0.06 + 0.94 * vv ** 0.8))
+                # 亮度下限 floor：无能量段保留微光而不是全黑，
+                # 灯条整体读作"渐变"而不是"缺口"。floor=0 回到旧行为（纯黑）。
+                # 饱和度只轻微随能量下降：低频段几乎永远顶在 vv=1.0，
+                # 如果按 0.95-0.70v 去白，它们会常年停在 s≈0.25 的粉白
+                # （低音越响越明显）。desat 默认 0.25：v=1 时 s≈0.79，红的还是红。
+                lv = (floor + (1.0 - floor) * vv ** 0.8) * peak
+                band_col.append(hsv(band_hue[k],
+                                    0.97 - 0.70 * desat * vv,
+                                    lv))
 
             if compact:
                 # 只推 21 颗锚点：固件按 key_anchor 表把它们铺满 109 颗键 + 侧灯从灯
@@ -349,10 +363,23 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25)
                 for k in range(SIDE_COUNT):
                     dev.set(SIDE_START + k, *band_col[k])
 
+            if record:
+                rec_rows.append((time.time() - t0, db.copy(), v.copy(),
+                                 smoothed.copy(), list(band_col)))
+
             dev.flush()
 
             now = time.time()
             if seconds and now - t0 > seconds:
+                if record and rec_rows:
+                    import numpy as _np
+                    _np.savez(record,
+                              t=_np.array([r[0] for r in rec_rows]),
+                              db=_np.array([r[1] for r in rec_rows]),
+                              v=_np.array([r[2] for r in rec_rows]),
+                              sm=_np.array([r[3] for r in rec_rows]),
+                              col=_np.array([r[4] for r in rec_rows], dtype=_np.uint8))
+                    print(f"已录制 {len(rec_rows)} 帧 -> {record}", file=sys.stderr)
                 return
             # 限速，FFT 比渲染快很多
             sleep = 1.0 / fps - (now - last)
@@ -372,6 +399,14 @@ def main():
                    help="灵敏度：越大亮区越容易往右推（1.0 只亮左侧，2.0 容易推到中间，0.7 更收敛）")
     p.add_argument("--desat", type=float, default=0.25,
                    help="高亮时去白程度：0 = 颜色始终饱和（低音不会发白），1 = 满幅接近白色")
+    p.add_argument("--record", metavar="NPZ",
+                   help="audio 模式：把每帧 db/v/smoothed/颜色录到 npz，供断灯取证")
+    p.add_argument("--floor", type=float, default=0.0,
+                   help="频段亮度下限：0（默认）= 无能量段全黑，>0 = 保留淡底微光")
+    p.add_argument("--tilt", type=float, default=16.0,
+                   help="低频 shelf 补偿 dB（段 0-6 满量、段 12 归零）：0 = 关闭，16 = 默认")
+    p.add_argument("--peak", type=float, default=1.0,
+                   help="最高亮度缩放（0-1）：0.6 = 最亮的灯只到 60%%，用于降电流/降刺眼")
     args = p.parse_args()
 
     if args.mode == "probe":
@@ -422,7 +457,8 @@ def main():
             eff_wave(d, args.seconds, fps=args.fps)
         elif args.mode == "audio":
             eff_audio(d, args.device, fps=args.fps, seconds=args.seconds,
-                      gain=args.gain, desat=args.desat)
+                      gain=args.gain, desat=args.desat, record=args.record,
+                      floor=args.floor, tilt=args.tilt, peak=args.peak)
     except KeyboardInterrupt:
         # 动态效果中断后画面停在半成品，交还固件更自然
         restore = args.mode in ("wave", "audio")

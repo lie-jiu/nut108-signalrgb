@@ -40,7 +40,7 @@ python tools\nut108_flash.py go --bin dist\leku_nut108_signalrgb.bin
 1. 读当前 Esc 键值（`layer 0, row 0, col 0`）并记下来
 2. 把它临时写成 `QK_BOOT`（`0x7C00`）
 3. 等你按一下 Esc → 固件执行 `bootloader_jump()`，键盘断开、进入 DFU
-4. 检测到 `342D:DFA0` 后刷入（`-t -R -D`）
+4. 检测到 `342D:DFA0` 后刷入（`-t -R -D`）。⚠️ 实测这个组合里的 `-R` 经常不生效，设备会停在 DFU——属正常，按下一节单独补发 `-R` 即可（2026-11-30 刷 69.0.1-rc1 复现）
 5. 等键盘以 app 模式重新枚举，把 Esc 改回原键值
 
 分步做也行：

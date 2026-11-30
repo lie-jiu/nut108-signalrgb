@@ -111,6 +111,26 @@ def main():
     # 尾部恒暗（高频段无内容）占比
     tail_dark = float((L[:, -6:] < 25).mean())
     print(f"右侧 6 段亮度<25 的时间占比: {tail_dark:.0%}")
+
+    # 方向性台阶：回落帧里（整体亮度在降），出现「左暗右亮」的大落差
+    # 判据：L[k] < 0.35*L[k+1] 且 L[k+1] > 60 且 左半区平均正在变暗
+    trend = np.convolve(L.mean(axis=1), np.ones(4) / 4, mode="same")
+    cliff_rows = []
+    for fi in range(1, len(L) - 1):
+        if trend[fi] >= trend[fi - 1]:          # 只看回落中的帧
+            continue
+        for k in range(1, BANDS - 2):
+            if L[fi, k + 1] > 60 and L[fi, k] < 0.35 * L[fi, k + 1] and L[fi, max(0, k - 2):k].mean() < L[fi, k]:
+                cliff_rows.append((fi, k))
+                break
+    print(f"\n回落期「左暗右亮陡坎」帧: {len(cliff_rows)}/{len(L)} = {len(cliff_rows)/len(L):.1%}")
+    if cliff_rows:
+        from collections import Counter
+        pos = Counter(k for _, k in cliff_rows)
+        print("陡坎位置分布(段号):", dict(sorted(pos.items())))
+        fi, k = cliff_rows[len(cliff_rows) // 2]
+        bb = "".join("█" if x > 170 else "▓" if x > 85 else "░" if x > 25 else "·" if x > 4 else " " for x in L[fi])
+        print(f"示例 帧{fi} 坎在段{k}->{k+1}：{bb}")
     return 0
 
 

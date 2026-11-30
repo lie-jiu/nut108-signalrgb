@@ -30,9 +30,9 @@ NUT108 原厂固件有一个 VIA 自定义通道 `rgb_record`，能逐键上色�
 - 内容变化时，每个 16 ms flush 边界阻塞主循环 ~7 ms（SPI 发送，WB32 LLD 行为，原厂固件同样有）
 - 全量 30 fps（450 包/s）持续 100 帧，查询零超时
 
-早期文档的"~200 包/s 吞吐墙、burst 丢 34%/66%"是肉眼数灯的误判，**已推翻**。快动画"断"的真凶是**帧撕裂**：全量一帧 15 包要 ~15 ms 发完，flush 快照到的是半成品帧缓冲，相邻灯处于不同动画相位。
+早期文档的"~200 包/s 吞吐墙、burst 丢 34%/66%"是肉眼数灯的误判，**已推翻**。传输层随后也被排除：合成 A/B 实验（`tools/diag_edge.py`，逐帧相同的鼓点快退动画，只差 0x2A 提交）**两段都不破**。
 
-`0x29` 精简模式一帧只推 21 个频段锚点（3 包 ~3 ms），键区由固件按 x 坐标铺开——它治好"断"靠的是缩短撕裂窗口，不是省带宽。**69.0.1 起新增 `0x2A` 帧提交**：锚点先进 shadow 缓冲，提交时才整帧换入显示，flush 快照只会落在完整帧边界，3 包传输窗口的残余撕裂（快退时"中间断"）彻底消除。`audio` 模式默认自动开启，老固件会自动回退全量并提示。
+快退"中间断"的真凶最终定在**主机算法**：凹陷填补跑在时间平滑之前，盖不住"邻居靠衰减尾巴还亮、本段从没亮过"的平滑后断层——**第六版在平滑后补桥接**修掉，同时用 `--tilt` 低频 shelf 拆掉左侧光墙（详见 [docs/audio.md](docs/audio.md)）。`0x29` compact（3 包/帧）与 69.0.1 的 `0x2A` 帧提交保留：它们把全量 15ms 的跨快照窗口压到近零，属协议完整性与保险，不是这次的对症药。`audio` 模式默认自动开启，老固件自动回退全量并提示。
 
 ## 目录
 
@@ -47,6 +47,11 @@ tools/
   nut108_rgb.py            EEPROM 版逐键上色（不刷机也能改静态颜色）
   nut108_via_dump.py       导出/备份全部层的动态键位
   diag_audio.py            频谱能量实测诊断
+  diag_bottleneck.py       黑盒定位主循环/带宽真值（RTT+背压+尾部探针）
+  diag_burst.py            burst 丢包差分实验（尾部错误探针+肉眼双证）
+  diag_stall.py            7ms 写阻塞触发条件隔离
+  diag_gap_live.py         真实回环逐帧取证（夹断/陡坎扫描）
+  diag_edge.py             合成 A/B 撕裂对照实验
   sim_audio.py             归一化算法离线验证
 docs/
   protocol.md              0x21–0x29 协议与 130 灯映射表
@@ -107,9 +112,12 @@ python tools\nut108_stream.py off            :: 交还固件控制
 ```bat
 python tools\nut108_stream.py audio --gain 0.7    :: 更收敛，只有左边几列动
 python tools\nut108_stream.py audio --gain 1.6    :: 更灵敏，亮区容易推到中间
+python tools\nut108_stream.py audio --tilt 8      :: 低频削减少一点（默认 16dB shelf）
+python tools\nut108_stream.py audio --peak 0.6    :: 整体压暗到 60%（降刺眼/降灯电流）
 python tools\nut108_stream.py audio --desat 0     :: 颜色更饱和（低频段不发白）
 python tools\nut108_stream.py audio --device "扬声器 (Realtek)"   :: 指定回环设备
 python tools\nut108_stream.py audio --fps 20      :: 降低帧率
+python tools\nut108_stream.py audio --record x.npz :: 逐帧录制，断灯取证用
 ```
 
 算法细节（为什么要用"85 分位 + 慢速跟随"而不是全局 AGC）见 [docs/audio.md](docs/audio.md)。
