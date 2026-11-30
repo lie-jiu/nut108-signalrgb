@@ -1,0 +1,111 @@
+name: build-firmware
+
+# tag v69.0.1      -> 正式发行版（要求与 signalrgb.h 头版本一致）
+# tag v69.0.1-rc1  -> 预发行版（带 - 后缀即判预发行，供刷机验证）
+# workflow_dispatch -> 只留构建 artifact，不发 release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: qmk/qmk_cli:latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      # banroku/qmk_firmware master @ 2026-11-30，NUT108 板级唯一来源
+      QMK_REF: 8e8ae400b32329d3e4e1d0c109406b5ce89acd23
+      LIBS: "chibios:qmk/ChibiOS:8bd61b80 chibios-contrib:qmk/ChibiOS-Contrib:ce623329 printf:qmk/printf:c2e3b4e1 lufa:qmk/lufa:549b9732"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version (release tags must match signalrgb.h)
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          case "$TAG" in
+            v*) VERSION="${TAG#v}" ;;
+            *)  VERSION="0.0.0-dev.${GITHUB_SHA:0:7}" ;;
+          esac
+          HDR=$(awk '/SIGNALRGB_FW_VERSION_(MAJOR|MINOR|PATCH)/ {v=v (v?".":"") $3} END {print v}' firmware/src/signalrgb/signalrgb.h)
+          BASE="${VERSION%%-*}"
+          case "$BASE" in
+            "$HDR"|0.0.0) : ;;
+            *) echo "::error::tag $BASE != signalrgb.h $HDR"; exit 1 ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version: $VERSION (header: $HDR)"
+
+      - name: Fetch OEM QMK source + pinned libs
+        run: |
+          command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl)
+          curl -fsSL -o qmk.tar.gz "https://github.com/banroku/qmk_firmware/archive/${QMK_REF}.tar.gz"
+          tar -xzf qmk.tar.gz --one-top-level=qmk_firmware --strip-components=1
+          for spec in $LIBS; do
+            IFS=: read -r dir repo sha <<< "$spec"
+            curl -fsSL "https://github.com/$repo/archive/$sha.tar.gz" \
+              | tar -xz --one-top-level="qmk_firmware/lib/$dir" --strip-components=1
+          done
+
+      - name: Apply signalrgb patch
+        run: |
+          python3 firmware/patch_nut108.py qmk_firmware | tee patch.log
+          grep -q "镜像表条目：99" patch.log
+          grep -q "^完成" patch.log
+
+      - name: Compile
+        run: |
+          cd qmk_firmware
+          make leku/nut108:default
+
+      - name: Verify symbols and package
+        run: |
+          cd qmk_firmware
+          ELF=$(find .build -name "leku_nut108_default.elf" | head -1)
+          BIN=$(find .build -name "leku_nut108_default.bin" | head -1)
+          test -n "$ELF" && test -n "$BIN"
+          for sym in SIGNALRGB srgb_raw_hid_rx signalrgb_sync_mode signalrgb_expand_compact; do
+            arm-none-eabi-nm "$ELF" | grep -q " T $sym$" || { echo "::error::missing symbol $sym"; exit 1; }
+          done
+          arm-none-eabi-size "$ELF"
+          OUT="../out/leku_nut108_signalrgb_v${VERSION}.bin"
+          mkdir -p ../out && cp "$BIN" "$OUT"
+          cd ../out && sha256sum "$(basename "$OUT")" > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-v${{ env.VERSION }}
+          path: out/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      QMK_REF: 8e8ae400b32329d3e4e1d0c109406b5ce89acd23
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware-${{ github.ref_name }}
+          path: out
+      - name: Publish (release vs prerelease)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          FLAGS=""
+          NOTES="流式灯效固件 ${TAG}（0x21 上报 69.x.y 自有版本）。编译自 banroku/qmk_firmware ${QMK_REF}，含 signalrgb 模块与 0x2A 帧提交。刷写与回滚步骤见 docs/flashing.md，刷前核对 SHA256SUMS.txt。"
+          case "$TAG" in
+            *-*) FLAGS="--prerelease"
+                 NOTES="$NOTES
+
+预发行版：供刷机验证，确认无误后打无后缀 tag 转正式。" ;;
+          esac
+          gh release create "$TAG" out/* $FLAGS -t "NUT108 SignalRGB firmware $TAG" -n "$NOTES"
