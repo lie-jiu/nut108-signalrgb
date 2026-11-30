@@ -54,9 +54,10 @@ tools/
   diag_edge.py             合成 A/B 撕裂对照实验
   sim_audio.py             归一化算法离线验证
 docs/
-  protocol.md              0x21–0x29 协议与 130 灯映射表
-  audio.md                 音乐律动的算法与调参
+  protocol.md              0x21–0x2A 协议与 130 灯映射表
+  audio.md                 音乐律动的算法与调参（含断灯定案链）
   flashing.md              DFU 驱动、刷机、回滚
+  handoff.md               跨会话交接状态（现场/定案/待办）
 ```
 
 ## 快速开始
