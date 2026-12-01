@@ -8,6 +8,9 @@
 
 #include <string.h>
 
+#include "gpio.h"
+#include "wait.h"
+
 #include "signalrgb.h"
 
 #ifndef RAW_ENABLE
@@ -274,6 +277,60 @@ static void signalrgb_set_levels(uint8_t *data, uint8_t length) {
     }
 }
 
+// ---- 方向键区装饰灯（0x2C，69.0.3 起）-----------------------------------
+//
+// 「⊐」形导光条和右上角方灯不归 rgb_matrix 管：它们挂在 D2 所接的外部灯控
+// 芯片上，固件只能发脉冲——50 ms 切下一档预设、100 ms 加亮度。芯片没有读回
+// 通道，固件也不记档位，所以主机只能「切下一档 / 加亮度」。细节见
+// docs/arrow-area-light.md。
+//
+// 为什么同步等到点再拉低：SignalRGB 接管期间 nut108.c 的 housekeeping 被短路
+// （patch_nut108.py 第 5 步），stock 那段「按时长拉低 D2」跑不到，指望不上。
+// 这里自己保证：函数返回时 D2 一定是低电平，没有任何一条路径会把它留高。
+// 代价是主循环阻塞 50–100 ms（与用户按住 Fn+[ / Fn+] 等价），只发生在主机
+// 显式点击时，不进入任何周期性路径。
+#ifdef HS_SIDE_LIGHT_MODE_PIN
+#    ifndef HS_SIDE_LIGHT_DEFAULT_TIMER
+#        define HS_SIDE_LIGHT_DEFAULT_TIMER 50
+#    endif
+#    ifndef HS_SIDE_LIGHT_VAI_TIMER
+#        define HS_SIDE_LIGHT_VAI_TIMER 100
+#    endif
+
+static uint8_t arrow_light_pulse(uint8_t action) {
+    uint32_t duration;
+    switch (action) {
+        case ARROW_LIGHT_MODE_NEXT:
+            duration = HS_SIDE_LIGHT_DEFAULT_TIMER;
+            break;
+        case ARROW_LIGHT_BRIGHTNESS_UP:
+            duration = HS_SIDE_LIGHT_VAI_TIMER;
+            break;
+        default:
+            return ARROW_LIGHT_UNKNOWN_ACTION;
+    }
+    gpio_write_pin_high(HS_SIDE_LIGHT_MODE_PIN);
+    wait_ms(duration);
+    gpio_write_pin_low(HS_SIDE_LIGHT_MODE_PIN);
+    return ARROW_LIGHT_OK;
+}
+#endif
+
+// 回 [0x2C, action, status]：status 非 0 时主机据此报错，不靠猜。
+static void signalrgb_arrow_light(uint8_t *data) {
+    const uint8_t action = data[1];
+#ifdef HS_SIDE_LIGHT_MODE_PIN
+    const uint8_t status = arrow_light_pulse(action);
+#else
+    // 别的键盘（如 nut65 移植）没有这根脚：明确回「不支持」而不是假装成功。
+    const uint8_t status = ARROW_LIGHT_UNSUPPORTED;
+#endif
+    signalrgb_reset_response(SET_ARROW_LIGHT);
+    response[1] = action;
+    response[2] = status;
+    signalrgb_send_current_response();
+}
+
 // 0x2A 帧提交（仅 compact 有意义）：shadow 整帧换入 active。
 // 不回响应，语义与 0x24 相同。
 static void signalrgb_frame_commit(void) {
@@ -357,6 +414,9 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
             return true;
         case SET_SIGNALRGB_LEVELS:
             signalrgb_set_levels(data, length);
+            return true;
+        case SET_ARROW_LIGHT:
+            signalrgb_arrow_light(data);
             return true;
         default:
             return false;

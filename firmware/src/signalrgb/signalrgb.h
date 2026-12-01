@@ -25,7 +25,7 @@
 // 69.x.y 是本通道的语义，与 QMK 上游版本无关；SignalRGB 插件兼容性看 0x22。
 #define SIGNALRGB_FW_VERSION_MAJOR 69
 #define SIGNALRGB_FW_VERSION_MINOR 0
-#define SIGNALRGB_FW_VERSION_PATCH 2
+#define SIGNALRGB_FW_VERSION_PATCH 3
 
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
@@ -39,6 +39,23 @@ enum signalrgb_commands {
     SET_SIGNALRGB_COMPACT = 0x29,
     SIGNALRGB_FRAME_COMMIT = 0x2A,
     SET_SIGNALRGB_LEVELS = 0x2B,
+    SET_ARROW_LIGHT = 0x2C,
+};
+
+// 0x2C 的动作码。方向键区的装饰灯挂在一颗外部灯控芯片上，固件只有一根
+// HS_SIDE_LIGHT_MODE_PIN（D2），靠脉冲宽度区分命令——所以动作码最终映射成
+// 「脉冲多少毫秒」，主机不能指定档位，只能「切下一档 / 加亮度」。
+// 脉冲宽度直接复用键盘 config.h 的常量，保证与 Fn+[ / Fn+] 完全一致。
+enum signalrgb_arrow_action {
+    ARROW_LIGHT_MODE_NEXT     = 0,
+    ARROW_LIGHT_BRIGHTNESS_UP = 1,
+};
+
+// 0x2C 的响应状态字节（response[2]）。
+enum signalrgb_arrow_status {
+    ARROW_LIGHT_OK             = 0,
+    ARROW_LIGHT_UNKNOWN_ACTION = 1,
+    ARROW_LIGHT_UNSUPPORTED    = 2,
 };
 
 enum signalrgb_responses {
