@@ -20,6 +20,12 @@
 
 #define SIGNALRGB_REPORT_SIZE 32
 
+// 从下往上亮：compact 模式下键区不再整列同亮度，而是按该频段电平只点亮
+// 底部前 N 颗。侧灯条没有垂直方向，保持原有横向频谱柱。设为 0 可回到旧行为。
+#ifndef SIGNALRGB_RISING_ENABLE
+#    define SIGNALRGB_RISING_ENABLE 1
+#endif
+
 static bool    signalrgb_enabled = false;
 static bool    signalrgb_compact = false;
 static bool    signalrgb_atomic  = false;
@@ -32,6 +38,12 @@ static uint8_t response[SIGNALRGB_REPORT_SIZE];
 // 快照永远落在完整帧边界，消除快退时「左 1/3 新帧 + 右 2/3 旧帧」的撕裂。
 static uint8_t anchor_rgb[SIGNALRGB_ANCHOR_COUNT][3];
 static uint8_t anchor_shadow[SIGNALRGB_ANCHOR_COUNT][3];
+// 0x2B 推来的 21 段电平，和颜色一样走 shadow → 0x2A → active。
+// 没收到过 0x2B 的旧主机由 expand_compact 从颜色亮度反推电平。
+static uint8_t anchor_level[SIGNALRGB_ANCHOR_COUNT];
+static uint8_t level_shadow[SIGNALRGB_ANCHOR_COUNT];
+static bool    signalrgb_levels_valid  = false;
+static bool    signalrgb_levels_pending = false;
 
 // Wireless builds remap raw_hid_send(); this is the transport-aware sender.
 extern void replaced_hid_send(uint8_t *data, uint8_t length);
@@ -60,6 +72,25 @@ static const uint8_t signalrgb_key_anchor[SIGNALRGB_KEY_COUNT] = {
     20,  0,  1,  2,  5,  9, 10, 11, 13, 14, 15, 16, 17, 19,
 };
 
+#if SIGNALRGB_RISING_ENABLE
+// 从下往上亮用的预计算表。按键逻辑序 0..108 是「行从上到下、行内从左到右」，
+// 所以从底行往顶行扫一遍就能给每颗键标出它在该频段列里从下往上的序号。
+// 每个频段的按键数不一样（x 吸附 + 各行长度不同），不能用固定步进。
+// 两张表由 signalrgb_key_anchor 生成，改了那张表必须同步重算。
+static const uint8_t signalrgb_anchor_key_count[SIGNALRGB_ANCHOR_COUNT] = {
+     5,  6,  6,  5,  5,  6,  5,  5,  5,  6,  6,  6,  4,  5,  4,  5,  4,  6,  5,  6,  4,
+};
+static const uint8_t signalrgb_key_rank[SIGNALRGB_KEY_COUNT] = {
+     5,  5,  4,  4,  5,  4,  4,  4,  5,  5,  5,  3,  4,  3,  4,  3,
+     5,  4,  5,  3,  4,  4,  4,  3,  3,  4,  3,  3,  3,  4,  4,  4,
+     2,  3,  2,  3,  2,  4,  3,  4,  2,  3,  3,  3,  2,  2,  3,  2,
+     2,  2,  3,  3,  3,  1,  2,  1,  2,  1,  3,  2,  3,  1,  2,  2,
+     1,  1,  2,  1,  1,  1,  2,  2,  2,  0,  1,  2,  1,  2,  1,  1,
+     2,  1,  0,  0,  1,  0,  0,  0,  1,  1,  1,  1,  1,  0,  1,  0,
+     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+};
+#endif
+
 bool signalrgb_is_enabled(void) {
     return signalrgb_enabled;
 }
@@ -68,15 +99,55 @@ bool signalrgb_is_compact(void) {
     return signalrgb_compact;
 }
 
+#if SIGNALRGB_RISING_ENABLE
+// 锚点颜色的 HSV V 值就是三通道最大值（主机 hsv() 生成），旧主机没发 0x2B
+// 时用它反推电平。峰值取当前帧最亮锚点，是为了让 --peak 压暗颜色后仍能
+// 用满整列高度；全暗时所有列都不亮。
+static uint8_t anchor_value(uint8_t a) {
+    const uint8_t r = anchor_rgb[a][0];
+    const uint8_t g = anchor_rgb[a][1];
+    const uint8_t b = anchor_rgb[a][2];
+    const uint8_t rg = r > g ? r : g;
+    return rg > b ? rg : b;
+}
+#endif
+
 // 把 21 颗锚点（active 缓存）铺到锚点物理灯 + 109 颗按键灯。
 // 必须在 rgb_matrix_indicators_advanced_kb 里调用（flush 快照之前）。
 void signalrgb_expand_compact(void) {
+#if SIGNALRGB_RISING_ENABLE
+    uint8_t level[SIGNALRGB_ANCHOR_COUNT];
+    if (signalrgb_levels_valid) {
+        memcpy(level, anchor_level, sizeof(level));
+    } else {
+        uint8_t peak = 0;
+        for (uint8_t a = 0; a < SIGNALRGB_ANCHOR_COUNT; a++) {
+            const uint8_t v = anchor_value(a);
+            if (v > peak) {
+                peak = v;
+            }
+        }
+        for (uint8_t a = 0; a < SIGNALRGB_ANCHOR_COUNT; a++) {
+            level[a] = peak ? (uint8_t)(((uint16_t)anchor_value(a) * 255) / peak) : 0;
+        }
+    }
+#endif
+
+    // 侧灯条只有一排，没有垂直方向，照原样显示横向频谱柱。
     for (uint8_t a = 0; a < SIGNALRGB_ANCHOR_COUNT; a++) {
         rgb_matrix_set_color(signalrgb_led_map[SIGNALRGB_ANCHOR_START + a], anchor_rgb[a][0],
                              anchor_rgb[a][1], anchor_rgb[a][2]);
     }
     for (uint8_t i = 0; i < SIGNALRGB_KEY_COUNT; i++) {
         const uint8_t a = signalrgb_key_anchor[i];
+#if SIGNALRGB_RISING_ENABLE
+        // 只点亮该频段列里从下往前的 round(level/255 * 该列灯数) 颗。
+        const uint8_t lit = (uint8_t)(((uint16_t)level[a] * signalrgb_anchor_key_count[a] + 127) / 255);
+        if (signalrgb_key_rank[i] >= lit) {
+            rgb_matrix_set_color(signalrgb_led_map[i], 0, 0, 0);
+            continue;
+        }
+#endif
         rgb_matrix_set_color(signalrgb_led_map[i], anchor_rgb[a][0], anchor_rgb[a][1], anchor_rgb[a][2]);
     }
 }
@@ -186,6 +257,23 @@ static void led_streaming(uint8_t *data) {
     }
 }
 
+// 0x2B 推 21 段电平（0..255），一包发完，不回响应。
+// 电平只决定键区从下往上亮几颗，不影响颜色/侧灯条亮度（后者仍由 --peak 控制）。
+static void signalrgb_set_levels(uint8_t *data, uint8_t length) {
+    if (!signalrgb_compact || length < 1 + SIGNALRGB_ANCHOR_COUNT) {
+        return;
+    }
+    memcpy(level_shadow, data + 1, SIGNALRGB_ANCHOR_COUNT);
+    // 未收到过 0x2A 的旧主机：逐包立即生效，和旧版 0x24 行为一致。
+    if (!signalrgb_atomic) {
+        memcpy(anchor_level, level_shadow, sizeof(anchor_level));
+        signalrgb_levels_valid   = true;
+        signalrgb_levels_pending = false;
+    } else {
+        signalrgb_levels_pending = true;
+    }
+}
+
 // 0x2A 帧提交（仅 compact 有意义）：shadow 整帧换入 active。
 // 不回响应，语义与 0x24 相同。
 static void signalrgb_frame_commit(void) {
@@ -194,6 +282,11 @@ static void signalrgb_frame_commit(void) {
     }
     signalrgb_atomic = true;
     memcpy(anchor_rgb, anchor_shadow, sizeof(anchor_rgb));
+    if (signalrgb_levels_pending) {
+        memcpy(anchor_level, level_shadow, sizeof(anchor_level));
+        signalrgb_levels_valid   = true;
+        signalrgb_levels_pending = false;
+    }
 }
 
 static void signalrgb_mode_enable(void) {
@@ -206,6 +299,8 @@ static void signalrgb_mode_disable(void) {
     signalrgb_enabled = false;
     signalrgb_compact = false;
     signalrgb_atomic  = false;
+    signalrgb_levels_valid   = false;
+    signalrgb_levels_pending = false;
     rgb_matrix_reload_from_eeprom();
     signalrgb_send_response(SET_SIGNALRGB_MODE_DISABLE);
 }
@@ -215,8 +310,12 @@ static void signalrgb_mode_disable(void) {
 static void signalrgb_set_compact(uint8_t *data) {
     signalrgb_compact = (data[1] != 0);
     signalrgb_atomic  = false;
+    signalrgb_levels_valid   = false;
+    signalrgb_levels_pending = false;
     memset(anchor_rgb, 0, sizeof(anchor_rgb));
     memset(anchor_shadow, 0, sizeof(anchor_shadow));
+    memset(anchor_level, 0, sizeof(anchor_level));
+    memset(level_shadow, 0, sizeof(level_shadow));
     signalrgb_send_response(SET_SIGNALRGB_COMPACT);
 }
 
@@ -255,6 +354,9 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
             return true;
         case SIGNALRGB_FRAME_COMMIT:
             signalrgb_frame_commit();
+            return true;
+        case SET_SIGNALRGB_LEVELS:
+            signalrgb_set_levels(data, length);
             return true;
         default:
             return false;

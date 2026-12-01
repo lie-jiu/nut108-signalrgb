@@ -3,7 +3,7 @@
 给 **WEIKAV / LEKU NUT108** 三模机械键盘加一套 **RAM 流式灯效通道**：130 颗灯（109 键 + 21 段侧灯条）可由电脑实时推送颜色，30 FPS，**不写 EEPROM、不磨损 flash**。附带一个系统音频频谱模式，让侧灯条和主键区变成拾音灯。
 
 - 固件侧：照 [bhctsntrk/nut65-signalrgb](https://github.com/bhctsntrk/nut65-signalrgb) 的流式补丁结构，移植到 NUT108 的灯表与无线架构
-- 协议：SignalRGB 兼容（`0x21`–`0x28`），加两条自用命令——精简推流 `0x29`、帧提交 `0x2A`（固件 69.0.1 起），所以理论上也能被 SignalRGB + 通用插件驱动
+- 协议：SignalRGB 兼容（`0x21`–`0x28`），加三条自用命令——精简推流 `0x29`、帧提交 `0x2A`（69.0.1 起）、频段电平 `0x2B`（69.0.2 起，驱动键区从下往上亮），所以理论上也能被 SignalRGB + 通用插件驱动
 - 主机侧：纯 Python，`hidapi` + `numpy` + `soundcard`，无额外运行时
 
 > 仅验证过 **USB 有线模式**。无线（2.4G / 蓝牙）下 raw HID 走的是 `md_send_raw()`，未做实测。
@@ -54,7 +54,7 @@ tools/
   diag_edge.py             合成 A/B 撕裂对照实验
   sim_audio.py             归一化算法离线验证
 docs/
-  protocol.md              0x21–0x2A 协议与 130 灯映射表
+  protocol.md              0x21–0x2B 协议与 130 灯映射表
   audio.md                 音乐律动的算法与调参（含断灯定案链）
   flashing.md              DFU 驱动、刷机、回滚
   handoff.md               跨会话交接状态（现场/定案/待办）
@@ -86,7 +86,7 @@ pip install -r requirements.txt
 ### 3. 用
 
 ```bat
-python tools\nut108_stream.py probe          :: 握手，应返回 protocol 1.0.6 / fw 69.0.1 / leds 130
+python tools\nut108_stream.py probe          :: 握手，应返回 protocol 1.0.6 / fw 69.0.2 / leds 130
 python tools\nut108_stream.py solid FF3300   :: 全键盘单色（退出后画面保持）
 python tools\nut108_stream.py rainbow        :: 静态彩虹
 python tools\nut108_stream.py wave           :: 流动波浪
@@ -106,14 +106,14 @@ python tools\nut108_stream.py off            :: 交还固件控制
 列 20 ← 12–16 kHz     青蓝
 ```
 
-主键区 109 颗灯按真实 x 坐标吸附到最近的侧灯锚点，所以**每一列都跟正下方那颗侧灯同频段**，视觉上是 21 条从侧灯条贯到顶部的竖柱。
+主键区 109 颗灯按真实 x 坐标吸附到最近的侧灯锚点，所以**每一列都跟正下方那颗侧灯同频段**。固件 69.0.2 起键区是**从下往上亮**的频谱柱：每列按自己的电平只点亮底部前 N 颗，电平越高亮得越多；侧灯条仍然是一排横向频谱柱。`--peak` 只压颜色亮度（降电流/降刺眼），不再影响柱子高度。
 
 ### 调参
 
 ```bat
 python tools\nut108_stream.py audio --gain 0.7    :: 更收敛，只有左边几列动
 python tools\nut108_stream.py audio --gain 1.6    :: 更灵敏，亮区容易推到中间
-python tools\nut108_stream.py audio --tilt 8      :: 低频削减少一点（默认 16dB shelf）
+python tools\nut108_stream.py audio --tilt 8      :: 低频削减少一点（默认 24dB shelf）
 python tools\nut108_stream.py audio --peak 0.6    :: 整体压暗到 60%（降刺眼/降灯电流）
 python tools\nut108_stream.py audio --desat 0     :: 颜色更饱和（低频段不发白）
 python tools\nut108_stream.py audio --device "扬声器 (Realtek)"   :: 指定回环设备

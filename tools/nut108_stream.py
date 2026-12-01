@@ -44,6 +44,7 @@ CMD_TOTAL_LEDS = 0x27
 CMD_FIRMWARE_TYPE = 0x28
 CMD_COMPACT = 0x29          # 精简模式：只推 21 颗锚点，键区由固件铺开
 CMD_COMMIT = 0x2A           # 帧提交：compact 下 shadow→active 整帧换入（固件 >= 69.0.1）
+CMD_LEVELS = 0x2B           # 21 段电平：决定键区从下往上亮几颗（固件 >= 69.0.2）
 
 # 逻辑灯分段：与固件 signalrgb_led_map 的排列顺序严格一致
 # 20 + 21 + 21 + 16 + 18 + 13 = 109 个按键灯，末尾 21 个是侧灯条锚点
@@ -90,6 +91,8 @@ class Device:
         self.compact_mode = False
         self.fw_version = (0, 0, 0)     # 改版固件自有版本（69.x.y），原厂为 (0,0,0)
         self.supports_commit = False
+        self.supports_levels = False
+        self._levels_pending = False
         self._frame = [0] * (self.led_count * 3)
         self._sent = [-1] * (self.led_count * 3)   # -1 保证首帧全量下发
 
@@ -139,6 +142,7 @@ class Device:
         ver = self._request([CMD_QMK_VERSION], timeout_ms=300)
         self.fw_version = tuple(ver[1:4]) if ver and ver[0] == CMD_QMK_VERSION else (0, 0, 0)
         self.supports_commit = self.fw_version[0] == 69
+        self.supports_levels = self.fw_version >= (69, 0, 2)
 
     def disable(self):
         self._request([CMD_DISABLE], timeout_ms=300)
@@ -157,6 +161,7 @@ class Device:
         self.led_count = ANCHOR_COUNT if on else LOGICAL_LEDS
         self._frame = [0] * (self.led_count * 3)
         self._sent = [-1] * (self.led_count * 3)
+        self._levels_pending = False
         return True
 
     # ---------------------------------------------------------------- 帧
@@ -172,6 +177,20 @@ class Device:
         for i in range(self.led_count):
             self.set(i, r, g, b)
 
+    def set_levels(self, levels):
+        """推 21 段电平（0–255）， firmware 用它决定键区从下往上亮几颗。
+
+        老固件不认 0x2B，主机靠版本号跳过；此时固件会从锚点颜色亮度反推。
+        """
+        if not self.supports_levels or not self.compact_mode:
+            return False
+        payload = [CMD_LEVELS]
+        for k in range(ANCHOR_COUNT):
+            payload.append(max(0, min(255, int(levels[k]))))
+        self._write(payload)
+        self._levels_pending = True
+        return True
+
     def flush(self, force=False):
         writes = 0
         for start in range(0, self.led_count, LEDS_PER_PACKET):
@@ -183,9 +202,11 @@ class Device:
             self._write([CMD_STREAM, start, count] + chunk)
             self._sent[base: base + count * 3] = chunk
             writes += 1
-        # compact 帧尾提交：固件把 shadow 整帧换入 active，flush 快照只落在完整帧边界
-        if writes and self.compact_mode and self.supports_commit:
+        # compact 帧尾提交：固件把 shadow 整帧换入 active，flush 快照只落在完整帧边界。
+        # 电平单独发来时也要提交（这一帧颜色可能没变），否则电平会卡在 shadow。
+        if (writes or self._levels_pending) and self.compact_mode and self.supports_commit:
             self._write([CMD_COMMIT])
+            self._levels_pending = False
         return writes
 
 
@@ -249,6 +270,9 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25,
     段 12 归零，且 85 分位参考也在**倾斜后**的谱上取——否则参考仍被低音
     拽高，中段亮不起来。实测（同一 60s 录音回放）：右 8 段活动占比
     15% -> 70%，左 6 段削顶只剩最低段 16%（底鼓冲感）。
+
+    compact 模式下固件 69.0.2 起会把键区做成「从下往上亮」的频谱柱：
+    每列只点亮底部 round(smoothed[k] * 该列灯数) 颗，侧灯条维持原样。
     """
     import numpy as np
     import warnings
@@ -363,6 +387,11 @@ def eff_audio(dev, device_name=None, fps=30, seconds=None, gain=1.0, desat=0.25,
                 for k in range(SIDE_COUNT):
                     dev.set(SIDE_START + k, *band_col[k])
 
+            if compact:
+                # 电平决定键区每列从下往上亮几颗；颜色亮度仍由 --peak 控制，
+                # 两者解耦（压低 --peak 降电流时不会把律动高度一起压没）。
+                dev.set_levels([round(float(x) * 255) for x in smoothed])
+
             if record:
                 rec_rows.append((time.time() - t0, db.copy(), v.copy(),
                                  smoothed.copy(), list(band_col)))
@@ -395,18 +424,18 @@ def main():
     p.add_argument("--device", help="回环设备名，默认跟随默认扬声器")
     p.add_argument("--seconds", type=float, default=None, help="运行多久后退出（默认一直跑）")
     p.add_argument("--fps", type=float, default=30)
-    p.add_argument("--gain", type=float, default=1.0,
-                   help="灵敏度：越大亮区越容易往右推（1.0 只亮左侧，2.0 容易推到中间，0.7 更收敛）")
+    p.add_argument("--gain", type=float, default=0.6,
+                   help="灵敏度：越大亮区越容易往右推（0.6 较收敛，鼓点能亮；1.0 只亮左侧，2.0 容易推到中间）")
     p.add_argument("--desat", type=float, default=0.25,
                    help="高亮时去白程度：0 = 颜色始终饱和（低音不会发白），1 = 满幅接近白色")
     p.add_argument("--record", metavar="NPZ",
                    help="audio 模式：把每帧 db/v/smoothed/颜色录到 npz，供断灯取证")
     p.add_argument("--floor", type=float, default=0.0,
                    help="频段亮度下限：0（默认）= 无能量段全黑，>0 = 保留淡底微光")
-    p.add_argument("--tilt", type=float, default=16.0,
-                   help="低频 shelf 补偿 dB（段 0-6 满量、段 12 归零）：0 = 关闭，16 = 默认")
-    p.add_argument("--peak", type=float, default=1.0,
-                   help="最高亮度缩放（0-1）：0.6 = 最亮的灯只到 60%%，用于降电流/降刺眼")
+    p.add_argument("--tilt", type=float, default=24.0,
+                   help="低频 shelf 补偿 dB（段 0-6 满量、段 12 归零）：0 = 关闭，24 = 默认（适度压低频光墙）")
+    p.add_argument("--peak", type=float, default=0.2,
+                   help="最高亮度缩放（0-1）：0.2 = 最亮的灯只到 20%%，用于降电流/降刺眼")
     args = p.parse_args()
 
     if args.mode == "probe":
