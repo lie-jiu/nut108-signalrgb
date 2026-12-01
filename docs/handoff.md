@@ -5,6 +5,7 @@
 ## 现场
 
 - **键盘已刷 69.0.2-rc1**：`probe` 显示 `fw: 69.0.2`，从下往上亮已生效；刷前备份的 5 层键位与刷后逐键比对 **0 差异**，Esc=0x29；跑过 3 秒 `audio` 端到端后已 `off` 交还原厂灯效。备份文件 `dist/nut108_keymap_backup_2026-12-01.json`
+- **实机跑通（本轮）**：`probe` 69.0.2、`leds=21`（compact 生效）；默认输出为「扬声器 (High Definition Audio Device)」，往该设备播 10s 粉噪+70Hz 鼓点、录 8s（187 帧）验证 **21/21 频段有能量**。随后踩到**双进程抢帧 → 持续频闪**：`Stop-Process` 只杀了 python 外壳，残留 worker 仍在读已切走的 DTC 480（静音）并推黑帧，与跟随默认输出的新进程交替。用 `taskkill /F /T` 清干净后正常；收尾已 `off`，`probe` 回到 `leds=130`，无残留推流进程。坑已写入 [audio.md](audio.md#诊断)
 - **git**：main HEAD `7caecc5` 已推送；`v69.0.2-rc1` = **Pre-release**（bin + SHA256SUMS，Action run `46606513972` 两个 job 全 success），`v69.0.1-rc1`、`v0.1.0` 保留；正式 `v69.0.2` 未打
 - **取证样本**（离线重放任意算法变体不用重新录音）：
   - `%TEMP%\audio_rec.npz`（40s）、`%TEMP%\audio_rec2.npz`（60s，含 31 帧"尾巴洞"原始证据）

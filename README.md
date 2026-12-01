@@ -126,6 +126,8 @@ python tools\nut108_stream.py audio --record x.npz :: 逐帧录制，断灯取�
 ## 注意事项
 
 - **接管期间厂商逻辑暂停**：`housekeeping_task_user` 整体短路，电池/充电检测和无线 heartbeat 会停。插着 USB 用灯效时无影响，回到电池管理的状态跑一次 `off`。
+- **默认输出只在启动时解析一次**：`audio` 不带 `--device` 时跟随当时的 Windows 默认扬声器，中途切设备要重启它；用 `--device` 可写死。
+- **别只杀外层 python**：律动的 worker 是启动器的子进程，`Stop-Process` 只杀掉外壳后它会继续推帧；若它抓的是旧设备（静音），就会和新进程交替出现明暗频闪。停的时候用 `taskkill /F /T /PID <外壳PID>`。
 - **按灯效键不会锁死**：`signalrgb_sync_mode()` 检测到 `rgb_matrix_config.mode` 被改走就自动释放控制权，不会把旧画面卡在 framebuffer 里。
 - **别用 `QK_BOOT` 进 DFU**：它会先执行 `eeconfig_disable()`，把 dynamic keymap 重置回编译默认值。`nut108_flash.py` 走的是同一条路，所以刷完要检查自定义键码（工具会提示）。
 - **`-t` 参数有风险**：解除读保护时可能连带擦掉 EEPROM。键位有备份就能用 `restore-keymap` 写回。
