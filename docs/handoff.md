@@ -4,7 +4,18 @@
 
 ## 现场
 
-- **69.1.0 固件扩展已实现，待出包刷机（2026-12-02 晚）**：新增 `GET_LED_COLORS(0x2D)` 与 `GET_DEVICE_STATUS(0x2E)`，版本号 minor +1。`0x2D` 从 QMK 的 `rgb_matrix_ws2812_array` 读当前实际显示颜色（130 逻辑灯索引固定，不随 compact 变，9 颗/包，零新增 RAM）；`0x2E` 一包回电量 / `devs` / `transport` / `md_state` / flags。**关键实现**：接管期间 `housekeeping_task_user` 被 patch 短路，`0x2E` 自己补 `md_inquire_bat()` 与充电脚读取（节流 1 s）。命令号分配依据是驱动侧调研（`nut108-driver/docs/baseline/m8-firmware-ext.md`）：`0x2D`/`0x2E` 在 69.0.3 上实测回 `0xFF`，号段空闲。协议见 [protocol.md](protocol.md#0x2d-读色6910-起)。**未做**：本地无 QMK 树，未编译；未打 tag；未刷机。
+- **69.1.0-rc1 已出包、已刷机、真机验证通过（2026-12-02 19:20）**：tag `v69.1.0-rc1` → CI run `46869530296` success（1m50s），bin **68736 B** / SHA256 `450d35b3…8543`。新增 `GET_LED_COLORS(0x2D)` 与 `GET_DEVICE_STATUS(0x2E)`，版本号 minor +1。`0x2D` 从 QMK 的 `rgb_matrix_ws2812_array` 读当前实际显示颜色（130 逻辑灯索引固定，不随 compact 变，9 颗/包，零新增 RAM）；`0x2E` 一包回电量 / `devs` / `transport` / `md_state` / flags。**关键实现**：接管期间 `housekeeping_task_user` 被 patch 短路，`0x2E` 自己补 `md_inquire_bat()` 与充电脚读取（节流 1 s）。协议见 [protocol.md](protocol.md#0x2d-读色6910-起)。
+
+  | 项 | 真机结果（USB 有线，刷前整片备份 `bc65304c…6846`） |
+  |---|---|
+  | 刷写 | 269 页 / 68736 B 逐页读回；复位后 20 s 内回 app；`probe` 回 **69.1.0** |
+  | 键位 | 刷前 dump 与刷后 `keymap diff` **5 层 0 差异**；`restore-esc` 已写回 `0x29` |
+  | `0x2E` | `2e 00 64 00 01 00 03`：bat=100 / devs=USB / transport=USB / md_state=3（DISCONNECTED）/ flags=0x03（充电+充满） |
+  | `0x2D` | 9 灯正常返回原厂渐变色；`count=10` → `fe`(254)、`127+9` → `fd`(253)、`121+9`(130 边界) 通过、`count=0` 通过 |
+  | compact | `29 01` 后 `27` 回 **21**，读 `109–117` 锚点正常；`122+9` → 253；`29 00` 后 `27` 回 **130** |
+  | 接管 | `25` 后 flags **0x07**（多 bit2 接管中），`26` 后回 **0x03** |
+
+  **实测结论**：USB 直连时 `md_state = DISCONNECTED`（无线模块不在线），`md_info.bat` 停在 100 不可信——印证驱动侧「USB 有线不显示电量」的口径。**未验**：2.4G dongle 下往返延迟；接管期间电量是否随时间变化（USB 下看不出）。
 
 - **69.0.3-rc1 已打 tag、CI 构建成功、已刷机（2026-12-01 晚）**：`060fd11`，tag `v69.0.3-rc1`（run `46661723694` 两个 job 全绿，bin `16b6f727…a36`，68520 字节），bin 已下载到 `dist/leku_nut108_signalrgb_v69.0.3-rc1.bin`。新增 `0x2C` 方向键装饰灯脉冲命令，把 `Fn+[` / `Fn+]` 的 D2 硬件动作搬到主机侧（`action` 0 = 切下一档 50 ms / 1 = 加亮度 100 ms，回 `[0x2C, action, status]`）。同步等待到点再拉低，因此接管期间不会把 D2 卡高。协议见 [protocol.md](protocol.md#0x2c-方向键装饰灯脉冲6903-起)，限制见 [arrow-area-light.md](arrow-area-light.md#4-软件控制通道6903-起已实现)。**真机验证**：`probe` 回 `fw 69.0.3 / 装饰灯 0x2C true`；`nut108 light arrow mode` ×2 + `brightness` ×1 三条命令都成功、设备随后仍在线；刷前备份的 5 层键位刷后逐键比对 **0 差异**（`dist/keymap_backup_2026-12-01_pre6903.json`）。**未验**：装饰灯肉眼是否真的换档/加亮、按完 `Fn+[` 后 D2 是否不卡高（需要人手看）。
 
@@ -38,7 +49,8 @@
 
 | 项 | 触发条件 |
 |---|---|
-| 打 `v69.1.0-rc1` tag 并刷机验证 `0x2D`/`0x2E` | push 后走 GitHub Actions（本地无 QMK 树）；真机用 `nut108 raw "2D 00 09"` 与 `2E` 对拍，重点看接管期间 `0x2E` 的 `battery` 是否随时间变化 |
+| ~~打 `v69.1.0-rc1` tag 并刷机验证 `0x2D`/`0x2E`~~ **已完成（2026-12-02 19:20）**：出包→刷写→5 层键位 0 差异→两命令真机通过，见上方现场 | — |
+| 真机验 2.4G dongle 下 `0x2D`/`0x2E` 往返延迟 | 把开关拨到 2.4G、插 dongle，用 `nut108 raw` 各发 100 次统计 p95 |
 | 真机肉眼确认装饰灯在换档/加亮、按 `Fn+[` 后 D2 不卡高 | 已发 3 条 `0x2C` 且设备仍在线，但颜色/档位没有读回通道，只能人眼看；顺手按一次 `Fn+[` 确认仍生效 |
 | 打正式 tag `v69.0.2`（自动转正式 Release） | 用户确认 `v69.0.2-rc1` 的从下往上亮观感；`v69.0.1` 未打，直接并到 69.0.2 发布 |
 | 电流声静态对照（solid FFFFFF 30s） | **已完成**：无声，排除平均电流型 |
