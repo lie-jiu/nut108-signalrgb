@@ -1,8 +1,10 @@
-# 交接状态（2026-12-01）
+# 交接状态（2026-12-02）
 
 跨会话快照：今天定了什么案、现场什么状态、接下来做什么。技术细节在 [protocol.md](protocol.md) / [audio.md](audio.md)，这里只留状态与待办。
 
 ## 现场
+
+- **69.1.0 固件扩展已实现，待出包刷机（2026-12-02 晚）**：新增 `GET_LED_COLORS(0x2D)` 与 `GET_DEVICE_STATUS(0x2E)`，版本号 minor +1。`0x2D` 从 QMK 的 `rgb_matrix_ws2812_array` 读当前实际显示颜色（130 逻辑灯索引固定，不随 compact 变，9 颗/包，零新增 RAM）；`0x2E` 一包回电量 / `devs` / `transport` / `md_state` / flags。**关键实现**：接管期间 `housekeeping_task_user` 被 patch 短路，`0x2E` 自己补 `md_inquire_bat()` 与充电脚读取（节流 1 s）。命令号分配依据是驱动侧调研（`nut108-driver/docs/baseline/m8-firmware-ext.md`）：`0x2D`/`0x2E` 在 69.0.3 上实测回 `0xFF`，号段空闲。协议见 [protocol.md](protocol.md#0x2d-读色6910-起)。**未做**：本地无 QMK 树，未编译；未打 tag；未刷机。
 
 - **69.0.3-rc1 已打 tag、CI 构建成功、已刷机（2026-12-01 晚）**：`060fd11`，tag `v69.0.3-rc1`（run `46661723694` 两个 job 全绿，bin `16b6f727…a36`，68520 字节），bin 已下载到 `dist/leku_nut108_signalrgb_v69.0.3-rc1.bin`。新增 `0x2C` 方向键装饰灯脉冲命令，把 `Fn+[` / `Fn+]` 的 D2 硬件动作搬到主机侧（`action` 0 = 切下一档 50 ms / 1 = 加亮度 100 ms，回 `[0x2C, action, status]`）。同步等待到点再拉低，因此接管期间不会把 D2 卡高。协议见 [protocol.md](protocol.md#0x2c-方向键装饰灯脉冲6903-起)，限制见 [arrow-area-light.md](arrow-area-light.md#4-软件控制通道6903-起已实现)。**真机验证**：`probe` 回 `fw 69.0.3 / 装饰灯 0x2C true`；`nut108 light arrow mode` ×2 + `brightness` ×1 三条命令都成功、设备随后仍在线；刷前备份的 5 层键位刷后逐键比对 **0 差异**（`dist/keymap_backup_2026-12-01_pre6903.json`）。**未验**：装饰灯肉眼是否真的换档/加亮、按完 `Fn+[` 后 D2 是否不卡高（需要人手看）。
 
@@ -36,6 +38,7 @@
 
 | 项 | 触发条件 |
 |---|---|
+| 打 `v69.1.0-rc1` tag 并刷机验证 `0x2D`/`0x2E` | push 后走 GitHub Actions（本地无 QMK 树）；真机用 `nut108 raw "2D 00 09"` 与 `2E` 对拍，重点看接管期间 `0x2E` 的 `battery` 是否随时间变化 |
 | 真机肉眼确认装饰灯在换档/加亮、按 `Fn+[` 后 D2 不卡高 | 已发 3 条 `0x2C` 且设备仍在线，但颜色/档位没有读回通道，只能人眼看；顺手按一次 `Fn+[` 确认仍生效 |
 | 打正式 tag `v69.0.2`（自动转正式 Release） | 用户确认 `v69.0.2-rc1` 的从下往上亮观感；`v69.0.1` 未打，直接并到 69.0.2 发布 |
 | 电流声静态对照（solid FFFFFF 30s） | **已完成**：无声，排除平均电流型 |

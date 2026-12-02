@@ -11,6 +11,10 @@
 #include "gpio.h"
 #include "wait.h"
 
+#ifdef WIRELESS_ENABLE
+#    include "wireless.h"
+#endif
+
 #include "signalrgb.h"
 
 #ifndef RAW_ENABLE
@@ -23,6 +27,12 @@
 
 #define SIGNALRGB_REPORT_SIZE 32
 
+// QMK 的 ws2812 帧缓冲（quantum/rgb_matrix/rgb_matrix_drivers.c 的全局符号）。
+// 这是「当前实际显示颜色」的唯一来源：原厂灯效、SIGNALRGB effect、compact
+// 铺开后的结果全写在这里，读色不需要再维护一份 130×3 的镜像。
+// nut108.c 的 mirror_map 也在用它，符号名已实测可用。
+extern LED_TYPE rgb_matrix_ws2812_array[RGB_MATRIX_LED_COUNT];
+
 // 从下往上亮：compact 模式下键区不再整列同亮度，而是按该频段电平只点亮
 // 底部前 N 颗。侧灯条没有垂直方向，保持原有横向频谱柱。设为 0 可回到旧行为。
 #ifndef SIGNALRGB_RISING_ENABLE
@@ -34,8 +44,9 @@ static bool    signalrgb_compact = false;
 static bool    signalrgb_atomic  = false;
 static uint8_t response[SIGNALRGB_REPORT_SIZE];
 // 精简模式下缓存 21 颗锚点的颜色：host 推的是锚点，键区要在渲染阶段铺开。
-// 不直接读 rgb_matrix_ws2812_array，一是该符号在模块内不可见，二是渲染阶段
-// 读 framebuffer 有刷新时序风险。
+// 铺开阶段不直接读 rgb_matrix_ws2812_array：渲染中途读 framebuffer 会和 flush
+// 快照抢时序。读色命令 0x2D 是另一条路径，在 raw HID 回调里同步读，没有这个问题；
+// 早期「该符号在模块内不可见」的判断也不成立——nut108.c 的 mirror_map 早就在 extern 它。
 // anchor_rgb 是 active（每帧 flush 唯一可见的），anchor_shadow 是 staging：
 // 原子模式下 0x24 只进 shadow，0x2A 提交时才整帧换入 active —— 保证 flush
 // 快照永远落在完整帧边界，消除快退时「左 1/3 新帧 + 右 2/3 旧帧」的撕裂。
@@ -331,6 +342,86 @@ static void signalrgb_arrow_light(uint8_t *data) {
     signalrgb_send_current_response();
 }
 
+// ---- 读色与状态（0x2D / 0x2E，69.1.0 起）---------------------------------
+//
+// 0x2D 读色：从 ws2812 帧缓冲读当前实际显示颜色。索引固定 130 逻辑灯语义，
+// 不随 compact 变 —— 读的是「现在屏幕上是什么」，不是「主机推了什么」。
+// compact 下未点亮的键区灯在这里就是 0，如实反映。错误分支也回显 start/count，
+// 主机不用猜是哪一段失败。
+static void signalrgb_read_led_colors(uint8_t *data) {
+    const uint8_t start = data[1];
+    const uint8_t count = data[2];
+
+    signalrgb_reset_response(GET_LED_COLORS);
+    response[1] = start;
+    response[2] = count;
+    if (count > SIGNALRGB_READ_LEDS_PER_PACKET) {
+        response[3] = DEVICE_ERROR_LED_COUNT;
+    } else if ((uint16_t)start + count > SIGNALRGB_LOGICAL_LED_COUNT) {
+        response[3] = DEVICE_ERROR_LED_BOUNDS;
+    } else {
+        response[3] = 0;
+        for (uint8_t i = 0; i < count; i++) {
+            const uint8_t phys = signalrgb_led_map[start + i];
+            const uint8_t off  = 4 + (i * 3);
+            response[off]      = rgb_matrix_ws2812_array[phys].r;
+            response[off + 1]  = rgb_matrix_ws2812_array[phys].g;
+            response[off + 2]  = rgb_matrix_ws2812_array[phys].b;
+        }
+    }
+    signalrgb_send_current_response();
+}
+
+// 0x2E 状态：电量 + 连接方式 + 充电 + 接管状态，一包回完。
+//
+// 关键：SignalRGB 接管期间 nut108.c 的 housekeeping_task_user 被整体短路，
+// 而 INQVOL 轮询、HS_BAT_CABLE_PIN / BAT_FULL_PIN 的读取全在里面——不管的话
+// md_info.bat 会冻结、充电状态是旧值。所以这里自己补一次查询与读脚。
+// md_inquire_bat() 是异步的（发 UART 命令，模块另回 BATVOL），本包返回的是
+// 上一次的缓存；主机按 1 s 轮询即可收敛。
+static void signalrgb_get_device_status(void) {
+    signalrgb_reset_response(GET_DEVICE_STATUS);
+#ifdef WIRELESS_ENABLE
+    static uint32_t last_inquiry = 0;
+    if (!last_inquiry || timer_elapsed32(last_inquiry) >= 1000) {
+        last_inquiry = timer_read32();
+        md_inquire_bat();
+    }
+
+    uint8_t flags = 0;
+#    ifdef HS_BAT_CABLE_PIN
+    if (readPin(HS_BAT_CABLE_PIN)) {
+        flags |= SIGNALRGB_STATUS_CHARGING;
+    }
+#    endif
+#    ifdef BAT_FULL_PIN
+    if (readPin(BAT_FULL_PIN)) {
+        flags |= SIGNALRGB_STATUS_CHARGE_FULL;
+    }
+#    endif
+    if (signalrgb_enabled) {
+        flags |= SIGNALRGB_STATUS_STREAMING;
+    }
+    if (signalrgb_compact) {
+        flags |= SIGNALRGB_STATUS_COMPACT;
+    }
+    if (signalrgb_levels_valid) {
+        flags |= SIGNALRGB_STATUS_LEVELS;
+    }
+
+    response[1] = SIGNALRGB_STATUS_OK;
+    response[2] = *md_getp_bat();
+    response[3] = wireless_get_current_devs();
+    response[4] = (uint8_t)get_transport();
+    response[5] = *md_getp_state();
+    response[6] = flags;
+#else
+    // 非无线移植（如 nut65）：没有 md_* 模块，明确回「不支持」而不是假装成功。
+    response[1] = SIGNALRGB_STATUS_UNSUPPORTED;
+#endif
+    signalrgb_send_current_response();
+}
+
 // 0x2A 帧提交（仅 compact 有意义）：shadow 整帧换入 active。
 // 不回响应，语义与 0x24 相同。
 static void signalrgb_frame_commit(void) {
@@ -417,6 +508,12 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
             return true;
         case SET_ARROW_LIGHT:
             signalrgb_arrow_light(data);
+            return true;
+        case GET_LED_COLORS:
+            signalrgb_read_led_colors(data);
+            return true;
+        case GET_DEVICE_STATUS:
+            signalrgb_get_device_status();
             return true;
         default:
             return false;

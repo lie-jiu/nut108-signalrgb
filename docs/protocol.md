@@ -39,8 +39,10 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 | `0x2A` | SIGNALRGB_FRAME_COMMIT | `[0x2A]` | 无响应（同 `0x24` 语义），compact 下 shadow→active 整帧提交 |
 | `0x2B` | SET_SIGNALRGB_LEVELS | `[0x2B, lvl0..lvl20]` | 无响应，compact 下 21 段电平（0–255）进 shadow，等 `0x2A` 提交 |
 | `0x2C` | SET_ARROW_LIGHT | `[0x2C, action]` | `[0x2C, action, status]`，`action` 0 = 切下一档 / 1 = 加亮度，`status` 见下 |
+| `0x2D` | GET_LED_COLORS | `[0x2D, start, count]` | `[0x2D, start, count, status, r0,g0,b0, …]`，最多 9 颗/包，见下 |
+| `0x2E` | GET_DEVICE_STATUS | `[0x2E]` | `[0x2E, status, battery, devs, transport, md_state, flags]`，见下 |
 
-`0x29`–`0x2C` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支或直接无响应 —— 主机据此判断是否需要回退全量推流。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.0.3；0.1.0 及更早返回全 0），主机用它判定 `0x2A` / `0x2B` / `0x2C` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
+`0x29`–`0x2E` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支回 `0xFF` 或直接无响应 —— 主机据此判断是否需要回退。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.1.0；0.1.0 及更早返回全 0），主机用它判定 `0x2A` / `0x2B` / `0x2C` / `0x2D` / `0x2E` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
 
 ### 0x24 推流
 
@@ -125,6 +127,49 @@ compact 一帧虽是 3 包，但包与包之间隔 ~1 ms USB 轮询；若 flush 
 - **没有「亮度 −」**：原厂只把加亮度接在 `Fn+]`，没有减亮度的键码，也没有已知脉冲宽度。
 - 脉冲期间主循环阻塞 50–100 ms（等同于用户按住 `Fn+[`）。命令是同步的，响应在脉冲结束后才回，**不要**把它放进 30 fps 推流路径。
 - 装饰灯颜色不参与推流：130 颗逻辑灯里没有它们的位置，`0x24` 改不到它们。
+
+### 0x2D 读色（69.1.0 起）
+
+```
+[0x2D, start, count]  →  [0x2D, start, count, status, r0,g0,b0, r1,g1,b1, …]
+```
+
+从 QMK 的 ws2812 帧缓冲（`rgb_matrix_ws2812_array`）读**当前实际显示颜色**，不是主机推了什么。原厂灯效、`SIGNALRGB` effect、compact 铺开后的结果都在这个缓冲里，固件不另存副本。
+
+| 字段 | 约束 |
+|---|---|
+| `start` | 逻辑灯索引 `0–129`，**固定语义，不随 compact 变** |
+| `count` | **必须 ≤ 9**（`SIGNALRGB_READ_LEDS_PER_PACKET`），超了回 `254` |
+| `start + count` | 必须 ≤ 130，否则回 `253` |
+| `status` | 0 成功；253 `DEVICE_ERROR_LED_BOUNDS`；254 `DEVICE_ERROR_LED_COUNT` |
+
+错误分支也回显 `start` / `count`，主机不用猜是哪一段失败。成功时 `start` 之后紧跟 `count × 3` 字节颜色，不足 32 字节的尾部补 0。
+
+- 全量 130 颗需要 15 包（`start` 递增 9）。
+- compact 下未点亮的键区灯在这里就是 `0`，如实反映屏幕状态；想少发包可以只读 `109–129`（21 颗锚点，3 包）。
+- 读到的是 flush 之前的当前帧缓冲，最多落后一帧（`RGB_MATRIX_LED_FLUSH_LIMIT` = 16 ms），预览用途足够。
+- **不要在 30 fps 推流路径里插读色**：一帧 90 包/s 已占满节奏，查询会打乱 `0x24` → `0x2A` 的帧序。
+
+### 0x2E 设备状态（69.1.0 起）
+
+```
+[0x2E]  →  [0x2E, status, battery, devs, transport, md_state, flags]
+```
+
+| 字节 | 字段 | 取值 |
+|---|---|---|
+| 1 | `status` | 0 成功；1 不支持（非无线构建，没有 `md_*` 模块） |
+| 2 | `battery` | 0–100，直接读 `md_info.bat`（**初值 100**，固件不区分「未知」） |
+| 3 | `devs` | `DEVS_USB`=0，`DEVS_BT1..BT5`=1–5，`DEVS_2G4`=6 |
+| 4 | `transport` | `TRANSPORT_NONE`=0，`TRANSPORT_USB`=1，`TRANSPORT_WLS`=2 |
+| 5 | `md_state` | `MD_STATE_NONE`=0，`PAIRING`=1，`CONNECTED`=2，`DISCONNECTED`=3，`REJECT`=4 |
+| 6 | `flags` | bit0 充电中；bit1 充满；bit2 SignalRGB 接管中；bit3 compact；bit4 电平有效 |
+
+**为什么接管期间也准**：`patch_nut108.py` 第 5 步把 `housekeeping_task_user()` 整段短路，而 `INQVOL` 轮询、`HS_BAT_CABLE_PIN` / `BAT_FULL_PIN` 的读取全在里面。本命令自己补一次查询与读脚（节流 1 s），否则 `md_info.bat` 会冻结、充电状态是旧值。
+
+`md_inquire_bat()` 是异步的（发 UART 命令，无线模块另回 `MD_REV_CMD_BATVOL`），本包返回的是**上一次的缓存值**；主机按 1 s 轮询即可收敛，第一包可能是初值 100。
+
+连接口径：`devs` 是用户选的档位，`transport` 是实际链路，`md_state` 是无线模块状态。三者组合才能判断「USB 有线 / 2.4G 已连 / 蓝牙已连」。**蓝牙模式没有 raw HID 通道**：`replaced_hid_send()` 在 `TRANSPORT_WLS` 下走 `md_send_raw()` → UART，只有 2.4G dongle 会把 raw 包转回 USB HID，所以主机在蓝牙下根本连不上，只能提示切 USB/2.4G。
 
 ### 状态同步
 

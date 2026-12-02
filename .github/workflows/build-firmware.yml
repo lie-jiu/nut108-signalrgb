@@ -115,7 +115,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           FLAGS=""
-          NOTES="流式灯效固件 ${TAG}（0x21 上报 69.x.y 自有版本）。编译自 banroku/qmk_firmware ${QMK_REF}，含 signalrgb 模块、0x2A 帧提交与 0x2C 方向键装饰灯脉冲。刷写与回滚步骤见 docs/flashing.md，刷前核对 SHA256SUMS.txt。"
+          NOTES="流式灯效固件 ${TAG}（0x21 上报 69.x.y 自有版本）。编译自 banroku/qmk_firmware ${QMK_REF}，含 signalrgb 模块与 0x21–0x2E 扩展命令（推流、帧提交、频段电平、装饰灯、读色、设备状态）。刷写与回滚步骤见 docs/flashing.md，刷前核对 SHA256SUMS.txt。"
           case "$TAG" in
             *-*) FLAGS="--prerelease"; NOTES="${NOTES}"$'\n\n'"预发行版：供刷机验证，确认无误后打无后缀 tag 转正式。" ;;
           esac

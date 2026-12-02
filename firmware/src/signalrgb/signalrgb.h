@@ -21,11 +21,14 @@
 #define SIGNALRGB_ANCHOR_START 109
 #define SIGNALRGB_ANCHOR_COUNT 21
 
+// 0x2D 读色单包上限：与 0x24 推流对称，9 颗灯 27 字节颜色 + 4 字节头 = 31 ≤ 32。
+#define SIGNALRGB_READ_LEDS_PER_PACKET 9
+
 // 本项目改版固件的自有版本号，通过 GET_QMK_VERSION(0x21) 上报。
 // 69.x.y 是本通道的语义，与 QMK 上游版本无关；SignalRGB 插件兼容性看 0x22。
 #define SIGNALRGB_FW_VERSION_MAJOR 69
-#define SIGNALRGB_FW_VERSION_MINOR 0
-#define SIGNALRGB_FW_VERSION_PATCH 3
+#define SIGNALRGB_FW_VERSION_MINOR 1
+#define SIGNALRGB_FW_VERSION_PATCH 0
 
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
@@ -40,6 +43,10 @@ enum signalrgb_commands {
     SIGNALRGB_FRAME_COMMIT = 0x2A,
     SET_SIGNALRGB_LEVELS = 0x2B,
     SET_ARROW_LIGHT = 0x2C,
+    // 69.1.0：读当前 ws2812 帧缓冲（130 逻辑灯语义，不随 compact 变）。
+    GET_LED_COLORS = 0x2D,
+    // 69.1.0：电量 / 连接方式 / 充电 / 接管状态，一包回完。
+    GET_DEVICE_STATUS = 0x2E,
 };
 
 // 0x2C 的动作码。方向键区的装饰灯挂在一颗外部灯控芯片上，固件只有一根
@@ -68,6 +75,21 @@ enum signalrgb_responses {
     FIRMWARE_TYPE_BYTE = 2,
     DEVICE_ERROR_LED_BOUNDS = 253,
     DEVICE_ERROR_LED_COUNT = 254,
+};
+
+// 0x2E 的 status 字节（response[1]）。
+enum signalrgb_status {
+    SIGNALRGB_STATUS_OK          = 0,
+    SIGNALRGB_STATUS_UNSUPPORTED = 1,
+};
+
+// 0x2E 的 flags 位（response[6]）。
+enum signalrgb_status_flags {
+    SIGNALRGB_STATUS_CHARGING    = 1 << 0,
+    SIGNALRGB_STATUS_CHARGE_FULL = 1 << 1,
+    SIGNALRGB_STATUS_STREAMING   = 1 << 2,
+    SIGNALRGB_STATUS_COMPACT     = 1 << 3,
+    SIGNALRGB_STATUS_LEVELS      = 1 << 4,
 };
 
 bool srgb_raw_hid_rx(uint8_t *data, uint8_t length);
