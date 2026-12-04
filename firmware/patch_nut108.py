@@ -102,11 +102,15 @@ def patch_nut108_c(c, base):
     guard = """#ifdef SIGNALRGB_SUPPORT_ENABLE
     // SignalRGB 接管时，先补一次镜像，再跳过厂商的电池/无线/Caps 覆盖层。
     if (signalrgb_sync_mode()) {
-        // 精简模式：host 只推了 21 颗锚点，键区由这里按列铺开
-        if (signalrgb_is_compact()) {
-            signalrgb_expand_compact();
+        // 只有主机改过显示内容才重铺 framebuffer：接管期没有别的东西会覆盖它，
+        // 每帧无条件重写纯属重复劳动（暂停/停推时更是一直在空转）。
+        if (signalrgb_repaint_needed()) {
+            // 精简模式：host 只推了 21 颗锚点，键区由这里按列铺开
+            if (signalrgb_is_compact()) {
+                signalrgb_expand_compact();
+            }
+            nut108_mirror_leds();
         }
-        nut108_mirror_leds();
         return true;
     }
 #endif

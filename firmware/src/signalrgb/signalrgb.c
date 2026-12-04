@@ -58,6 +58,11 @@ static uint8_t anchor_level[SIGNALRGB_ANCHOR_COUNT];
 static uint8_t level_shadow[SIGNALRGB_ANCHOR_COUNT];
 static bool    signalrgb_levels_valid  = false;
 static bool    signalrgb_levels_pending = false;
+// 重绘脏位：guard 每 16 ms 跑一次（62.5 Hz），但只有主机真的改了显示内容
+// 才需要重铺 framebuffer（compact 130 + 99 次 set_color，full 99 次镜像）。
+// framebuffer 是唯一显示来源，接管期没有别的东西会覆盖它，跳过重写 = 显示不变。
+// 置位来源见 led_streaming / set_levels / frame_commit / set_compact / mode_*。
+static bool    signalrgb_repaint_pending = false;
 
 // Wireless builds remap raw_hid_send(); this is the transport-aware sender.
 extern void replaced_hid_send(uint8_t *data, uint8_t length);
@@ -166,6 +171,18 @@ void signalrgb_expand_compact(void) {
     }
 }
 
+// 标记下一帧需要重铺。只在本文件内调用：所有会改变可见内容的入口都在这里。
+static void signalrgb_mark_repaint(void) {
+    signalrgb_repaint_pending = true;
+}
+
+// 取走脏位：guard 每帧问一次，需要就重铺并清零。
+bool signalrgb_repaint_needed(void) {
+    const bool needed = signalrgb_repaint_pending;
+    signalrgb_repaint_pending = false;
+    return needed;
+}
+
 // 每帧检查一次：如果灯效模式已经不是 SIGNALRGB，说明用户按了灯效键或从 VIA
 // 切走了，此时必须让出控制权，否则旧画面会一直锁在 framebuffer 里。
 bool signalrgb_sync_mode(void) {
@@ -254,6 +271,7 @@ static void led_streaming(uint8_t *data) {
         return;
     }
 
+    bool painted = false;
     for (uint8_t i = 0; i < led_count; i++) {
         const uint8_t offset = (i * 3) + 3;
         if (signalrgb_compact) {
@@ -264,10 +282,16 @@ static void led_streaming(uint8_t *data) {
             // 未收到过 0x2A 的旧主机：保持逐包立即生效的原行为
             if (!signalrgb_atomic) {
                 memcpy(anchor_rgb[a], anchor_shadow[a], 3);
+                painted = true;
             }
         } else {
             rgb_matrix_set_color(signalrgb_led_map[start_led + i], data[offset], data[offset + 1], data[offset + 2]);
+            painted = true;
         }
+    }
+    // 原子模式下 0x24 只写 shadow，画面要等 0x2A 提交，所以这里不置脏。
+    if (painted) {
+        signalrgb_mark_repaint();
     }
 }
 
@@ -283,6 +307,8 @@ static void signalrgb_set_levels(uint8_t *data, uint8_t length) {
         memcpy(anchor_level, level_shadow, sizeof(anchor_level));
         signalrgb_levels_valid   = true;
         signalrgb_levels_pending = false;
+        // 电平已生效，键区点亮高度变了，下一帧必须重铺。
+        signalrgb_mark_repaint();
     } else {
         signalrgb_levels_pending = true;
     }
@@ -435,11 +461,15 @@ static void signalrgb_frame_commit(void) {
         signalrgb_levels_valid   = true;
         signalrgb_levels_pending = false;
     }
+    // active 换帧了：下一帧按新内容重铺。
+    signalrgb_mark_repaint();
 }
 
 static void signalrgb_mode_enable(void) {
     signalrgb_enabled = true;
     rgb_matrix_mode_noeeprom(RGB_MATRIX_CUSTOM_SIGNALRGB);
+    // 接管（或从 sync_mode 释放后重新接管）：framebuffer 里是旧灯效，必须重铺。
+    signalrgb_mark_repaint();
     signalrgb_send_response(SET_SIGNALRGB_MODE_ENABLE);
 }
 
@@ -450,6 +480,8 @@ static void signalrgb_mode_disable(void) {
     signalrgb_levels_valid   = false;
     signalrgb_levels_pending = false;
     rgb_matrix_reload_from_eeprom();
+    // 交还后 guard 不再运行，脏位留给下次接管时立刻重铺。
+    signalrgb_mark_repaint();
     signalrgb_send_response(SET_SIGNALRGB_MODE_DISABLE);
 }
 
@@ -464,6 +496,8 @@ static void signalrgb_set_compact(uint8_t *data) {
     memset(anchor_shadow, 0, sizeof(anchor_shadow));
     memset(anchor_level, 0, sizeof(anchor_level));
     memset(level_shadow, 0, sizeof(level_shadow));
+    // 缓冲清空 + 原子标志复位：下一帧必须把画面重铺成黑，不能留着上一轮内容。
+    signalrgb_mark_repaint();
     signalrgb_send_response(SET_SIGNALRGB_COMPACT);
 }
 

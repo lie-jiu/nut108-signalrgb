@@ -100,3 +100,8 @@ bool signalrgb_sync_mode(void);
 // 精简模式：host 只推 21 颗锚点，固件把每颗锚点铺满它那一列的按键。
 bool signalrgb_is_compact(void);
 void signalrgb_expand_compact(void);
+
+// 接管期重绘脏位：guard 每帧问一次，只有主机改过显示内容才需要重铺 framebuffer。
+// 取走即清零；内容不变时跳过 130+99 次 set_color（30 fps 推流下从 62.5 次/秒降到 30 次/秒，
+// 停推/暂停时降到 0）。
+bool signalrgb_repaint_needed(void);
