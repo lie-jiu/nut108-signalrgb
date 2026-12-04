@@ -233,7 +233,7 @@ def main():
     print("[8/8] post_rules.mk：引入 signalrgb.mk")
 
     mirrors = len(re.findall(r"\{[0-9]+, [0-9]+\}", read(paths["c"])))
-    print(f"\n完成。镜像表条目：{mirrors}（应为 99）")
+    print(f"\n完成。镜像表条目：{mirrors}（应为 100 = 99 侧灯从灯 + 1 ESC 孤儿灯）")
     print("接着编译：make leku/nut108:default")
     return 0
 

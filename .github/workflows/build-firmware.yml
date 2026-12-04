@@ -57,7 +57,7 @@ jobs:
       - name: Apply signalrgb patch
         run: |
           python3 firmware/patch_nut108.py qmk_firmware | tee patch.log
-          grep -q "镜像表条目：99" patch.log
+          grep -q "镜像表条目：100" patch.log
           grep -q "^完成" patch.log
 
       - name: Compile
