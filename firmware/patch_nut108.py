@@ -62,12 +62,20 @@ def patch_nut108_c(c, base):
     dedented = "\n".join(line[4:] if line.startswith("    ") else line
                          for line in table_body.split("\n"))
 
+    # Esc 的孤儿灯（物理 10）跟随逻辑灯 0（物理 11）：推流只寻址 130 颗逻辑灯，
+    # 碰不到 10，Esc 会停在上一次厂商灯效的颜色（真机 2026-12-04 复现）。
+    # 行格式跟随厂商原表：它用 `{a, b},` 就补大括号，用 `a, b,` 就补平铺，避免混用。
+    esc_row = "    {11, 10},\n" if "{" in dedented else "    11, 10,\n"
+
     hoisted = (
         "extern LED_TYPE rgb_matrix_ws2812_array[RGB_MATRIX_LED_COUNT];\n"
         "\n"
         "// 侧灯条与重复灯珠：把锚点颜色复制到同一矩阵单元里的其余灯珠。\n"
         "static const uint8_t mirror_map[][2] = {\n"
         + dedented + "\n"
+        "    // Esc 的孤儿灯：物理 10 不在 130 颗逻辑灯映射里，跟随逻辑灯 0（物理 11）。\n"
+        "    // 没有这条时推流永远碰不到它，Esc 会停在上一次厂商灯效的颜色。\n"
+        + esc_row +
         "};\n"
         "\n"
         "static void nut108_mirror_leds(void) {\n"
