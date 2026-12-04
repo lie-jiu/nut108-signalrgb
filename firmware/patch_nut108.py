@@ -121,8 +121,9 @@ def patch_nut108_c(c, base):
     hk = "void housekeeping_task_user(void) { // loop\n"
     assert hk in c, "找不到 housekeeping_task_user"
     c = c.replace(hk, hk + """#ifdef SIGNALRGB_SUPPORT_ENABLE
-    // sync_mode 会在用户切走灯效时自动释放，之后厂商逻辑恢复正常执行。
-    if (signalrgb_sync_mode()) {
+    // 读上一帧 sync_mode() 的缓存结果，不再重复读 rgb_matrix_config.mode；
+    // 用户切走灯效后最多滞后一帧（16 ms），下一次 flush 就恢复正常执行。
+    if (signalrgb_is_active()) {
         return;
     }
 #endif

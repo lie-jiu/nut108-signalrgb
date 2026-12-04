@@ -96,6 +96,9 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length);
 bool signalrgb_is_enabled(void);
 // 接管期间每帧调用：灯效模式被切走时返回 false 并自动释放控制权。
 bool signalrgb_sync_mode(void);
+// 同一判断的缓存版本（housekeeping 用）：不读 rgb_matrix_config.mode，
+// 取上一帧 sync_mode() 的结果。用户切走灯效后最多滞后一帧。
+bool signalrgb_is_active(void);
 
 // 精简模式：host 只推 21 颗锚点，固件把每颗锚点铺满它那一列的按键。
 bool signalrgb_is_compact(void);

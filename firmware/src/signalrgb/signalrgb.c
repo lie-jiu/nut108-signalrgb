@@ -58,6 +58,10 @@ static uint8_t anchor_level[SIGNALRGB_ANCHOR_COUNT];
 static uint8_t level_shadow[SIGNALRGB_ANCHOR_COUNT];
 static bool    signalrgb_levels_valid  = false;
 static bool    signalrgb_levels_pending = false;
+// 接管是否真正生效（enabled 且 mode 仍是 SIGNALRGB）。
+// 只由 indicators 钩子里的 signalrgb_sync_mode() 每帧刷新一次，housekeeping 只读它——
+// housekeeping 跑得比 flush 快得多（每个主循环），原来两处各读一次 rgb_matrix_config.mode。
+static bool    signalrgb_active = false;
 // 重绘脏位：guard 每 16 ms 跑一次（62.5 Hz），但只有主机真的改了显示内容
 // 才需要重铺 framebuffer（compact 130 + 99 次 set_color，full 99 次镜像）。
 // framebuffer 是唯一显示来源，接管期没有别的东西会覆盖它，跳过重写 = 显示不变。
@@ -185,15 +189,29 @@ bool signalrgb_repaint_needed(void) {
 
 // 每帧检查一次：如果灯效模式已经不是 SIGNALRGB，说明用户按了灯效键或从 VIA
 // 切走了，此时必须让出控制权，否则旧画面会一直锁在 framebuffer 里。
+//
+// 只在 indicators 钩子里调用（每帧一次），顺手刷新 signalrgb_active：
+// 这是唯一读 rgb_matrix_config.mode 的地方，housekeeping 只读缓存。
 bool signalrgb_sync_mode(void) {
     if (!signalrgb_enabled) {
+        signalrgb_active = false;
         return false;
     }
     if (rgb_matrix_config.mode != RGB_MATRIX_CUSTOM_SIGNALRGB) {
         signalrgb_enabled = false;
+        signalrgb_active  = false;
         return false;
     }
+    signalrgb_active = true;
     return true;
+}
+
+// housekeeping 用：只看上一帧刷新的结果，不再重复读 mode。
+//
+// 用户按 Fn 切走灯效后，缓存最多滞后一帧（16 ms）才失效；这期间 housekeeping
+// 会少跑一次电池/心跳查询，肉眼无感，下一次 flush 就恢复正常。
+bool signalrgb_is_active(void) {
+    return signalrgb_active;
 }
 
 static void signalrgb_reset_response(uint8_t command) {
@@ -468,6 +486,8 @@ static void signalrgb_frame_commit(void) {
 static void signalrgb_mode_enable(void) {
     signalrgb_enabled = true;
     rgb_matrix_mode_noeeprom(RGB_MATRIX_CUSTOM_SIGNALRGB);
+    // 已经切到 SIGNALRGB：缓存立刻置真，housekeeping 从下一次调用起就短路厂商逻辑。
+    signalrgb_active = true;
     // 接管（或从 sync_mode 释放后重新接管）：framebuffer 里是旧灯效，必须重铺。
     signalrgb_mark_repaint();
     signalrgb_send_response(SET_SIGNALRGB_MODE_ENABLE);
@@ -479,6 +499,7 @@ static void signalrgb_mode_disable(void) {
     signalrgb_atomic  = false;
     signalrgb_levels_valid   = false;
     signalrgb_levels_pending = false;
+    signalrgb_active = false;
     rgb_matrix_reload_from_eeprom();
     // 交还后 guard 不再运行，脏位留给下次接管时立刻重铺。
     signalrgb_mark_repaint();
