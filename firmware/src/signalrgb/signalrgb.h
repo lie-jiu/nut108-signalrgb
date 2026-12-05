@@ -108,3 +108,5 @@ void signalrgb_expand_compact(void);
 // 取走即清零；内容不变时跳过 130+99 次 set_color（30 fps 推流下从 62.5 次/秒降到 30 次/秒，
 // 停推/暂停时降到 0）。
 bool signalrgb_repaint_needed(void);
+// 强制下一帧重铺（不依赖主机改内容）。用于 FN+Win 指示灯解锁后把 Win 键刷回律动色。
+void signalrgb_force_repaint(void);

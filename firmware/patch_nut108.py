@@ -88,6 +88,40 @@ def patch_nut108_c(c, base):
         "    }\n"
         "}\n"
         "\n"
+        "// 厂商的 Caps / Num / Scroll / Win 锁定指示层写在 rgb_matrix_indicators_advanced_kb\n"
+        "// 的末尾，而 SignalRGB 的接管 guard 在函数开头就 return —— 那几行永远跑不到，\n"
+        "// 指示灯会被律动色盖掉。这里补回同样的语义：亮态每帧写白（推流盖不住），\n"
+        "// 由亮转灭的那一帧写黑并请求重铺，键回到律动色（停推时也不留白）。\n"
+        "#ifdef SIGNALRGB_SUPPORT_ENABLE\n"
+        "typedef struct {\n"
+        "    uint8_t led;\n"
+        "    bool    lit;\n"
+        "} nut108_indicator_t;\n"
+        "\n"
+        "static void nut108_indicator_apply(nut108_indicator_t *ind, uint8_t led, bool lit) {\n"
+        "    if (lit) {\n"
+        "        rgb_matrix_set_color(led, 0xff, 0xff, 0xff);\n"
+        "        ind->led = led;\n"
+        "        ind->lit = true;\n"
+        "    } else if (ind->lit) {\n"
+        "        ind->lit = false;\n"
+        "        rgb_matrix_set_color(ind->led, 0x00, 0x00, 0x00);\n"
+        "        signalrgb_force_repaint();\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "// 厂商的 Caps / Num / Scroll 指示只在有主机链路时显示（USB 或 2.4G 已连），\n"
+        "// 否则 host_keyboard_led_state() 全为 0，Num 会被误判成「关闭」而常亮。\n"
+        "static bool nut108_host_led_ready(void) {\n"
+        "#ifdef WIRELESS_ENABLE\n"
+        "    return USB_DRIVER.state == USB_ACTIVE || *md_getp_state() == MD_STATE_CONNECTED;\n"
+        "#else\n"
+        "    // 有线-only 移植：灯态由 QMK 核心的 USB 报文维护，直接用。\n"
+        "    return true;\n"
+        "#endif\n"
+        "}\n"
+        "#endif\n"
+        "\n"
     )
     fn_marker = "bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {\n"
     assert fn_marker in c, "找不到 rgb_matrix_indicators_advanced_kb"
@@ -119,6 +153,21 @@ def patch_nut108_c(c, base):
             }
             nut108_mirror_leds();
         }
+        // 厂商的 Caps / Num / Scroll / Win 锁定指示层就在本函数的短路之后，接管期
+        // 根本不执行，律动会把这几颗键刷成频段色。这里按厂商原本的条件在铺色之后
+        // 补白，每帧都写 —— 推流的键区颜色盖不住它；由亮转灭时写黑并请求重铺，
+        // 下一帧回到律动色（不置脏的话停推时这些键会一直留白）。
+        // Num 的语义照抄厂商：Num Lock 关闭且未禁用该指示时才亮白。
+        static nut108_indicator_t caps_ind, num_ind, scr_ind, win_ind;
+        const bool host_led = nut108_host_led_ready();
+        nut108_indicator_apply(&caps_ind, HS_RGB_INDEX_CAPS,
+                               host_led && host_keyboard_led_state().caps_lock);
+        nut108_indicator_apply(&num_ind, HS_RGB_INDEX_NUM,
+                               host_led && !host_keyboard_led_state().num_lock && !confinfo.hs_num_flag);
+        nut108_indicator_apply(&scr_ind, HS_RGB_INDEX_SCR,
+                               host_led && host_keyboard_led_state().scroll_lock);
+        nut108_indicator_apply(&win_ind, HS_RGB_INDEX_WIN_LOCK,
+                               !keymap_is_mac_system() && keymap_config.no_gui);
         return true;
     }
 #endif

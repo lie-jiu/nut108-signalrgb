@@ -187,6 +187,12 @@ bool signalrgb_repaint_needed(void) {
     return needed;
 }
 
+// 强制下一帧重铺。nut108.c 的 FN+Win 锁定指示灯解锁后靠它把 Win 键刷回律动色：
+// 解锁那一刻主机没改内容，脏位本来不会被置起，不补这一下停推时该键会一直留白。
+void signalrgb_force_repaint(void) {
+    signalrgb_mark_repaint();
+}
+
 // 每帧检查一次：如果灯效模式已经不是 SIGNALRGB，说明用户按了灯效键或从 VIA
 // 切走了，此时必须让出控制权，否则旧画面会一直锁在 framebuffer 里。
 //
