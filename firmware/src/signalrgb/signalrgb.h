@@ -27,8 +27,8 @@
 // 本项目改版固件的自有版本号，通过 GET_QMK_VERSION(0x21) 上报。
 // 69.x.y 是本通道的语义，与 QMK 上游版本无关；SignalRGB 插件兼容性看 0x22。
 #define SIGNALRGB_FW_VERSION_MAJOR 69
-#define SIGNALRGB_FW_VERSION_MINOR 1
-#define SIGNALRGB_FW_VERSION_PATCH 1
+#define SIGNALRGB_FW_VERSION_MINOR 2
+#define SIGNALRGB_FW_VERSION_PATCH 0
 
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
@@ -47,7 +47,29 @@ enum signalrgb_commands {
     GET_LED_COLORS = 0x2D,
     // 69.1.0：电量 / 连接方式 / 充电 / 接管状态，一包回完。
     GET_DEVICE_STATUS = 0x2E,
+    // 69.2.0：上色层（锁定键在固件效果/律动之后逐帧覆写）。
+    SET_PAINT_LAYER = 0x2F,
 };
+
+// 0x2F 的子操作。
+enum signalrgb_paint_op {
+    PAINT_OP_SET_MASK   = 0,
+    PAINT_OP_SET_COLORS = 1,
+    PAINT_OP_CLEAR      = 2,
+    PAINT_OP_ENABLE     = 3,
+};
+
+// 0x2F 的响应状态字节（response[2]）。
+enum signalrgb_paint_status {
+    PAINT_STATUS_OK          = 0,
+    PAINT_STATUS_BOUNDS      = 253,
+    PAINT_STATUS_LED_COUNT   = 254,
+    PAINT_STATUS_UNKNOWN_OP  = 255,
+};
+
+// 130 个逻辑灯位 = 17 字节位图；颜色单包最多 14 颗（2 字节 H/S + 4 字节头）。
+#define SIGNALRGB_PAINT_MASK_BYTES      17
+#define SIGNALRGB_PAINT_LEDS_PER_PACKET 14
 
 // 0x2C 的动作码。方向键区的装饰灯挂在一颗外部灯控芯片上，固件只有一根
 // HS_SIDE_LIGHT_MODE_PIN（D2），靠脉冲宽度区分命令——所以动作码最终映射成
@@ -90,6 +112,8 @@ enum signalrgb_status_flags {
     SIGNALRGB_STATUS_STREAMING   = 1 << 2,
     SIGNALRGB_STATUS_COMPACT     = 1 << 3,
     SIGNALRGB_STATUS_LEVELS      = 1 << 4,
+    // 69.2.0：上色层已启用（mask 非空且 paint_enabled）。
+    SIGNALRGB_STATUS_PAINT       = 1 << 5,
 };
 
 bool srgb_raw_hid_rx(uint8_t *data, uint8_t length);
@@ -103,6 +127,13 @@ bool signalrgb_is_active(void);
 // 精简模式：host 只推 21 颗锚点，固件把每颗锚点铺满它那一列的按键。
 bool signalrgb_is_compact(void);
 void signalrgb_expand_compact(void);
+
+// 上色层：在固件效果/律动铺完色之后调用，逐帧覆写锁定键。
+// 普通效果路径在厂商 Caps/Num 指示器之前调用；SIGNALRGB 接管路径在
+// expand_compact/mirror 之前调用，让指示灯仍能盖住上色键。
+void signalrgb_paint_overlay(void);
+// 是否有侧灯锚点（逻辑灯 109–129）被锁定：有则在覆写后补一次 mirror。
+bool signalrgb_paint_has_anchor(void);
 
 // 接管期重绘脏位：guard 每帧问一次，只有主机改过显示内容才需要重铺 framebuffer。
 // 取走即清零；内容不变时跳过 130+99 次 set_color（30 fps 推流下从 62.5 次/秒降到 30 次/秒，

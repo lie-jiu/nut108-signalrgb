@@ -142,15 +142,22 @@ def patch_nut108_c(c, base):
 
     # 4) 灯效指示器短路：SignalRGB 接管时先补镜像，再跳过厂商覆盖层
     guard = """#ifdef SIGNALRGB_SUPPORT_ENABLE
-    // SignalRGB 接管时，先补一次镜像，再跳过厂商的电池/无线/Caps 覆盖层。
+    // SignalRGB 接管时，先铺律动帧/镜像，再叠上色层，最后跳过厂商覆盖层。
     if (signalrgb_sync_mode()) {
         // 只有主机改过显示内容才重铺 framebuffer：接管期没有别的东西会覆盖它，
         // 每帧无条件重写纯属重复劳动（暂停/停推时更是一直在空转）。
-        if (signalrgb_repaint_needed()) {
+        const bool repaint = signalrgb_repaint_needed();
+        if (repaint) {
             // 精简模式：host 只推了 21 颗锚点，键区由这里按列铺开
             if (signalrgb_is_compact()) {
                 signalrgb_expand_compact();
             }
+        }
+        // 上色层在律动铺色之后覆写锁定键；若锁定了侧灯锚点，mirror 必须在
+        // 覆写之后跑，99 颗从灯才能跟着锚点变色。锁定锚点时每帧补镜像：
+        // 上色层按全局亮度换算，用户调亮度不会置 repaint 脏位，但从灯要跟着变。
+        signalrgb_paint_overlay();
+        if (repaint || signalrgb_paint_has_anchor()) {
             nut108_mirror_leds();
         }
         // 厂商的 Caps / Num / Scroll / Win 锁定指示层就在本函数的短路之后，接管期
@@ -169,6 +176,17 @@ def patch_nut108_c(c, base):
         nut108_indicator_apply(&win_ind, HS_RGB_INDEX_WIN_LOCK,
                                !keymap_is_mac_system() && keymap_config.no_gui);
         return true;
+    }
+#endif
+
+#ifdef SIGNALRGB_SUPPORT_ENABLE
+    // 普通固件效果路径：effect 已经渲染完，这里覆写锁定键；随后厂商的
+    // Caps/Num/Scroll/Win 指示器仍可再盖一层（指示灯优先级最高）。
+    // 锁定侧灯锚点时补一次 mirror：原厂那次镜像在 !rk_bat_req_flag 分支内，
+    // 电量查询请求期间不会跑，这里保证 99 颗从灯仍跟着锚点变色。
+    signalrgb_paint_overlay();
+    if (signalrgb_paint_has_anchor()) {
+        nut108_mirror_leds();
     }
 #endif
 """

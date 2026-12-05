@@ -68,6 +68,24 @@ static bool    signalrgb_active = false;
 // 置位来源见 led_streaming / set_levels / frame_commit / set_compact / mode_*。
 static bool    signalrgb_repaint_pending = false;
 
+// ---- 上色层（0x2F，69.2.0 起）-------------------------------------------
+//
+// 单键上色不再和动态灯效/律动互斥：这里保存一层“锁定键”的颜色，每帧在
+// 固件效果或 SIGNALRGB 律动铺完色之后逐键覆写。mask 按 130 个逻辑灯位
+// （109 键 + 21 锚点）寻址，17 字节位图；颜色只存 H/S，渲染时套当前全局亮度。
+static uint8_t paint_mask[SIGNALRGB_PAINT_MASK_BYTES];
+static uint8_t paint_hs[SIGNALRGB_LOGICAL_LED_COUNT][2]; // [H, S]
+static bool    paint_enabled = true;
+
+static bool signalrgb_paint_mask_is_empty(void) {
+    for (uint8_t i = 0; i < SIGNALRGB_PAINT_MASK_BYTES; i++) {
+        if (paint_mask[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Wireless builds remap raw_hid_send(); this is the transport-aware sender.
 extern void replaced_hid_send(uint8_t *data, uint8_t length);
 
@@ -173,6 +191,57 @@ void signalrgb_expand_compact(void) {
 #endif
         rgb_matrix_set_color(signalrgb_led_map[i], anchor_rgb[a][0], anchor_rgb[a][1], anchor_rgb[a][2]);
     }
+}
+
+// 上色层：把锁定灯位重新写回 framebuffer。
+//
+// 调用点只有两个：
+//   1. nut108.c 的 rgb_matrix_indicators_advanced_kb() 里、普通固件效果渲染完
+//      之后（厂商 Caps/Num 指示器之前）——这样动态灯效每帧重绘也盖不掉锁定键；
+//   2. SIGNALRGB 接管 guard 里、expand_compact 之后（指示灯补白之前）——律动
+//      的 compact 铺色同样会让位给锁定键。
+//
+// 颜色按当前全局亮度（rgb_matrix_config.hsv.v）换算，和逐键记录 0 的自定义
+// 效果一致：用户调暗整机亮度时，锁定键也会跟着变暗，不会单独刺眼。
+void signalrgb_paint_overlay(void) {
+    if (!paint_enabled) {
+        return;
+    }
+    for (uint16_t i = 0; i < SIGNALRGB_LOGICAL_LED_COUNT; i++) {
+        if (!(paint_mask[i >> 3] & (1 << (i & 7)))) {
+            continue;
+        }
+        const uint8_t h = paint_hs[i][0];
+        const uint8_t s = paint_hs[i][1];
+        // 逐键记录的口径与 rgb_record 一致：0x0000 是黑、0x0101 是白，
+        // 不能直接套 hsv_to_rgb —— QMK 里 S=0 会变成白色。
+        if (h == 0 && s == 0) {
+            rgb_matrix_set_color(signalrgb_led_map[i], 0, 0, 0);
+            continue;
+        }
+        if (h == 1 && s == 1) {
+            const uint8_t v = rgb_matrix_config.hsv.v;
+            rgb_matrix_set_color(signalrgb_led_map[i], v, v, v);
+            continue;
+        }
+        HSV hsv = {h, s, rgb_matrix_config.hsv.v};
+        RGB rgb = hsv_to_rgb(hsv);
+        rgb_matrix_set_color(signalrgb_led_map[i], rgb.r, rgb.g, rgb.b);
+    }
+}
+
+// 普通效果路径调用：只有上色层碰到侧灯锚点时才需要补 mirror，避免无谓地
+// 把 99 颗从灯改成锚点色、改变原厂灯效在侧灯条上的观感。
+bool signalrgb_paint_has_anchor(void) {
+    if (!paint_enabled) {
+        return false;
+    }
+    for (uint16_t i = SIGNALRGB_ANCHOR_START; i < SIGNALRGB_LOGICAL_LED_COUNT; i++) {
+        if (paint_mask[i >> 3] & (1 << (i & 7))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // 标记下一帧需要重铺。只在本文件内调用：所有会改变可见内容的入口都在这里。
@@ -458,6 +527,9 @@ static void signalrgb_get_device_status(void) {
     if (signalrgb_levels_valid) {
         flags |= SIGNALRGB_STATUS_LEVELS;
     }
+    if (paint_enabled && !signalrgb_paint_mask_is_empty()) {
+        flags |= SIGNALRGB_STATUS_PAINT;
+    }
 
     response[1] = SIGNALRGB_STATUS_OK;
     response[2] = *md_getp_bat();
@@ -528,6 +600,88 @@ static void signalrgb_set_compact(uint8_t *data) {
     signalrgb_send_response(SET_SIGNALRGB_COMPACT);
 }
 
+// ---- 上色层命令（0x2F，69.2.0 起）---------------------------------------
+//
+//   [0x2F, 0, m0..m16]                 写 130 bit 位图
+//   [0x2F, 1, start, count, H,S, ...]  写颜色，单包 ≤ 14 颗
+//   [0x2F, 2]                          清空 mask/颜色
+//   [0x2F, 3, on]                      启停上色层（不清数据）
+// 响应：[0x2F, op, status]
+static void signalrgb_paint_response(uint8_t op, uint8_t status) {
+    signalrgb_reset_response(SET_PAINT_LAYER);
+    response[1] = op;
+    response[2] = status;
+    signalrgb_send_current_response();
+}
+
+static void signalrgb_set_paint_layer(uint8_t *data, uint8_t length) {
+    if (length < 2) {
+        signalrgb_paint_response(0, PAINT_STATUS_UNKNOWN_OP);
+        return;
+    }
+    const uint8_t op = data[1];
+    switch (op) {
+        case PAINT_OP_SET_MASK:
+            if (length < 2 + SIGNALRGB_PAINT_MASK_BYTES) {
+                signalrgb_paint_response(op, PAINT_STATUS_BOUNDS);
+                return;
+            }
+            memcpy(paint_mask, data + 2, SIGNALRGB_PAINT_MASK_BYTES);
+            paint_enabled = true;
+            signalrgb_mark_repaint();
+            signalrgb_paint_response(op, PAINT_STATUS_OK);
+            return;
+        case PAINT_OP_SET_COLORS: {
+            if (length < 4) {
+                signalrgb_paint_response(op, PAINT_STATUS_LED_COUNT);
+                return;
+            }
+            const uint8_t start = data[2];
+            const uint8_t count = data[3];
+            if (count > SIGNALRGB_PAINT_LEDS_PER_PACKET) {
+                signalrgb_paint_response(op, PAINT_STATUS_LED_COUNT);
+                return;
+            }
+            if ((uint16_t)start + count > SIGNALRGB_LOGICAL_LED_COUNT) {
+                signalrgb_paint_response(op, PAINT_STATUS_BOUNDS);
+                return;
+            }
+            if (length < 4 + count * 2) {
+                signalrgb_paint_response(op, PAINT_STATUS_LED_COUNT);
+                return;
+            }
+            for (uint8_t i = 0; i < count; i++) {
+                const uint8_t offset       = 4 + i * 2;
+                paint_hs[start + i][0] = data[offset];     // H
+                paint_hs[start + i][1] = data[offset + 1]; // S
+            }
+            paint_enabled = true;
+            signalrgb_mark_repaint();
+            signalrgb_paint_response(op, PAINT_STATUS_OK);
+            return;
+        }
+        case PAINT_OP_CLEAR:
+            memset(paint_mask, 0, sizeof(paint_mask));
+            memset(paint_hs, 0, sizeof(paint_hs));
+            paint_enabled = true;
+            signalrgb_mark_repaint();
+            signalrgb_paint_response(op, PAINT_STATUS_OK);
+            return;
+        case PAINT_OP_ENABLE:
+            if (length < 3) {
+                signalrgb_paint_response(op, PAINT_STATUS_LED_COUNT);
+                return;
+            }
+            paint_enabled = data[2] != 0;
+            signalrgb_mark_repaint();
+            signalrgb_paint_response(op, PAINT_STATUS_OK);
+            return;
+        default:
+            signalrgb_paint_response(op, PAINT_STATUS_UNKNOWN_OP);
+            return;
+    }
+}
+
 bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
     if (length < SIGNALRGB_REPORT_SIZE) {
         return false;
@@ -575,6 +729,9 @@ bool srgb_raw_hid_rx(uint8_t *data, uint8_t length) {
             return true;
         case GET_DEVICE_STATUS:
             signalrgb_get_device_status();
+            return true;
+        case SET_PAINT_LAYER:
+            signalrgb_set_paint_layer(data, length);
             return true;
         default:
             return false;

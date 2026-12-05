@@ -27,7 +27,7 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 
 | 命令 | 名称 | 请求 | 响应 |
 |---|---|---|---|
-| `0x21` | GET_QMK_VERSION | `[0x21]` | `[0x21, 69, 0, 2]`（本项目固件自有版本，见下） |
+| `0x21` | GET_QMK_VERSION | `[0x21]` | `[0x21, 69, 2, 0]`（本项目固件自有版本，见下） |
 | `0x22` | GET_PROTOCOL_VERSION | `[0x22]` | `[0x22, 1, 0, 6]`（1.0.6） |
 | `0x23` | GET_UNIQUE_IDENTIFIER | `[0x23]` | `[0x23, 0, 0, 0]` |
 | `0x24` | STREAM_RGB_DATA | 见下 | 仅出错时回 |
@@ -41,8 +41,9 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 | `0x2C` | SET_ARROW_LIGHT | `[0x2C, action]` | `[0x2C, action, status]`，`action` 0 = 切下一档 / 1 = 加亮度，`status` 见下 |
 | `0x2D` | GET_LED_COLORS | `[0x2D, start, count]` | `[0x2D, start, count, status, r0,g0,b0, …]`，最多 9 颗/包，见下 |
 | `0x2E` | GET_DEVICE_STATUS | `[0x2E]` | `[0x2E, status, battery, devs, transport, md_state, flags]`，见下 |
+| `0x2F` | SET_PAINT_LAYER | `[0x2F, op, …]` | `[0x2F, op, status]`，见下 |
 
-`0x29`–`0x2E` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支回 `0xFF` 或直接无响应 —— 主机据此判断是否需要回退。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.1.0；0.1.0 及更早返回全 0），主机用它判定 `0x2A` / `0x2B` / `0x2C` / `0x2D` / `0x2E` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
+`0x29`–`0x2F` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支回 `0xFF` 或直接无响应 —— 主机据此判断是否需要回退。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.2.0；0.1.0 及更早返回全 0），主机用它判定 `0x2A` / `0x2B` / `0x2C` / `0x2D` / `0x2E` / `0x2F` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
 
 ### 0x24 推流
 
@@ -163,13 +164,36 @@ compact 一帧虽是 3 包，但包与包之间隔 ~1 ms USB 轮询；若 flush 
 | 3 | `devs` | `DEVS_USB`=0，`DEVS_BT1..BT5`=1–5，`DEVS_2G4`=6 |
 | 4 | `transport` | `TRANSPORT_NONE`=0，`TRANSPORT_USB`=1，`TRANSPORT_WLS`=2 |
 | 5 | `md_state` | `MD_STATE_NONE`=0，`PAIRING`=1，`CONNECTED`=2，`DISCONNECTED`=3，`REJECT`=4 |
-| 6 | `flags` | bit0 充电中；bit1 充满；bit2 SignalRGB 接管中；bit3 compact；bit4 电平有效 |
+| 6 | `flags` | bit0 充电中；bit1 充满；bit2 SignalRGB 接管中；bit3 compact；bit4 电平有效；bit5 上色层启用 |
 
 **为什么接管期间也准**：`patch_nut108.py` 第 5 步把 `housekeeping_task_user()` 整段短路，而 `INQVOL` 轮询、`HS_BAT_CABLE_PIN` / `BAT_FULL_PIN` 的读取全在里面。本命令自己补一次查询与读脚（节流 1 s），否则 `md_info.bat` 会冻结、充电状态是旧值。
 
 `md_inquire_bat()` 是异步的（发 UART 命令，无线模块另回 `MD_REV_CMD_BATVOL`），本包返回的是**上一次的缓存值**；主机按 1 s 轮询即可收敛，第一包可能是初值 100。
 
 连接口径：`devs` 是用户选的档位，`transport` 是实际链路，`md_state` 是无线模块状态。三者组合才能判断「USB 有线 / 2.4G 已连 / 蓝牙已连」。**蓝牙模式没有 raw HID 通道**：`replaced_hid_send()` 在 `TRANSPORT_WLS` 下走 `md_send_raw()` → UART，只有 2.4G dongle 会把 raw 包转回 USB HID，所以主机在蓝牙下根本连不上，只能提示切 USB/2.4G。
+
+### 0x2F 上色层（69.2.0 起）
+
+把「单键上色」做成独立图层：固件先在每帧里渲染基础灯效或律动帧，再逐键覆写锁定灯位。因此动态灯效和音乐律动都不会改变已上色的键。
+
+```
+[0x2F, op, ...]  →  [0x2F, op, status]
+```
+
+| `op` | 名称 | 请求 | 说明 |
+|---|---|---|---|
+| 0 | SET_MASK | `[0x2F, 0, m0..m16]` | 130 bit 位图，1 = 锁定；一次发完；LSB-first，灯 i 对应 `m[i/8]` 的 bit `i%8` |
+| 1 | SET_COLORS | `[0x2F, 1, start, count, H,S, …]` | 单包最多 14 颗，`start + count ≤ 130` |
+| 2 | CLEAR | `[0x2F, 2]` | 清空 mask 与颜色 |
+| 3 | ENABLE | `[0x2F, 3, on]` | 启停图层，不清数据 |
+
+`status`：0 成功；253 `start + count > 130`；254 单包数量超限或请求过短；255 未知 `op`。
+
+- 颜色只存 H/S，渲染时套当前全局亮度（`rgb_matrix_config.hsv.v`），和逐键记录 0 的自定义效果一致：`H=0,S=0` 是黑，`H=1,S=1` 是白（按全局亮度出光），其余按 HSV 换算。
+- 覆写顺序：基础灯效/律动 → 上色层 → Caps/Num/Scroll/Win 指示器。指示灯优先级最高，不受上色层影响。
+- 侧灯锚点（逻辑灯 109–129）被锁定时，固件会在覆写后每帧补一次 99 颗从灯镜像，全局亮度变化也同步。
+- 上色层只存在 RAM；mask 由主机保存并在连接后重推。重启后需要主机重新下发。
+- 普通固件效果路径与 `SIGNALRGB` 接管路径都会调用同一个覆写函数，所以按键盘上的灯效键切效果时，锁定键仍保持固定。
 
 ### 状态同步
 
