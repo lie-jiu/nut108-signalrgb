@@ -27,7 +27,7 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 
 | 命令 | 名称 | 请求 | 响应 |
 |---|---|---|---|
-| `0x21` | GET_QMK_VERSION | `[0x21]` | `[0x21, 69, 2, 0]`（本项目固件自有版本，见下） |
+| `0x21` | GET_QMK_VERSION | `[0x21]` | `[0x21, 69, 2, 1]`（当前固件 69.2.1；本项目自有版本，见下） |
 | `0x22` | GET_PROTOCOL_VERSION | `[0x22]` | `[0x22, 1, 0, 6]`（1.0.6） |
 | `0x23` | GET_UNIQUE_IDENTIFIER | `[0x23]` | `[0x23, 0, 0, 0]` |
 | `0x24` | STREAM_RGB_DATA | 见下 | 仅出错时回 |
@@ -43,7 +43,7 @@ raw_hid_receive()  →  via_command_kb()  →  srgb_raw_hid_rx()
 | `0x2E` | GET_DEVICE_STATUS | `[0x2E]` | `[0x2E, status, battery, devs, transport, md_state, flags]`，见下 |
 | `0x2F` | SET_PAINT_LAYER | `[0x2F, op, …]` | `[0x2F, op, status]`，见下 |
 
-`0x29`–`0x2F` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支回 `0xFF` 或直接无响应 —— 主机据此判断是否需要回退。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.2.0；0.1.0 及更早返回全 0），主机用它判定 `0x2A` / `0x2B` / `0x2C` / `0x2D` / `0x2E` / `0x2F` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
+`0x29`–`0x2F` 是本项目扩展（nut65 没有）。老固件不认识这些命令，会走 VIA 的默认分支回 `0xFF` 或直接无响应 —— 主机据此判断是否需要回退。`0x21` 返回的是**改版固件自有版本**（69 开头，当前 69.2.1；0.1.0 及更早返回全 0），主机用它判定 `0x2A` / `0x2B` / `0x2C` / `0x2D` / `0x2E` / `0x2F` 支持；SignalRGB 生态的兼容性判定走 `0x22` 协议版本（1.0.6），两者互不影响。
 
 ### 0x24 推流
 
