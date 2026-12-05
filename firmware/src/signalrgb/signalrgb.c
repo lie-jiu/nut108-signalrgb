@@ -195,19 +195,21 @@ void signalrgb_expand_compact(void) {
 
 // 上色层：把锁定灯位重新写回 framebuffer。
 //
-// 调用点只有两个：
-//   1. nut108.c 的 rgb_matrix_indicators_advanced_kb() 里、普通固件效果渲染完
-//      之后（厂商 Caps/Num 指示器之前）——这样动态灯效每帧重绘也盖不掉锁定键；
+// 调用点：
+//   1. nut108.c 的 rgb_matrix_indicators_advanced_kb() 开头、厂商指示灯之前——
+//      锁键优先于 Caps/Num 之外的基础灯效；
 //   2. SIGNALRGB 接管 guard 里、expand_compact 之后（指示灯补白之前）——律动
-//      的 compact 铺色同样会让位给锁定键。
+//      的 compact 铺色同样会让位给锁定键；
+//   3. 普通效果路径在厂商 hs_rgblight_increase() 之后，只补写 21 个前灯条锚点
+//      （signalrgb_paint_overlay_anchors）——否则侧灯模式会把锚点整片盖掉。
 //
 // 颜色按当前全局亮度（rgb_matrix_config.hsv.v）换算，和逐键记录 0 的自定义
 // 效果一致：用户调暗整机亮度时，锁定键也会跟着变暗，不会单独刺眼。
-void signalrgb_paint_overlay(void) {
+static void paint_overlay_range(uint16_t start, uint16_t end) {
     if (!paint_enabled) {
         return;
     }
-    for (uint16_t i = 0; i < SIGNALRGB_LOGICAL_LED_COUNT; i++) {
+    for (uint16_t i = start; i < end; i++) {
         if (!(paint_mask[i >> 3] & (1 << (i & 7)))) {
             continue;
         }
@@ -228,6 +230,20 @@ void signalrgb_paint_overlay(void) {
         RGB rgb = hsv_to_rgb(hsv);
         rgb_matrix_set_color(signalrgb_led_map[i], rgb.r, rgb.g, rgb.b);
     }
+}
+
+void signalrgb_paint_overlay(void) {
+    paint_overlay_range(0, SIGNALRGB_LOGICAL_LED_COUNT);
+}
+
+// 前灯条专用：只覆写 21 个锚点。
+//
+// 厂商的软件侧灯效果 hs_rgblight_increase() 在 rgb_matrix_indicators_advanced_kb()
+// 中段按 confinfo.rgb_light_mode 把物理灯 115–229 整片重刷，Fn+Back（RL_MOD）
+// 切换侧灯模式时尤其明显。上色层如果只在函数开头跑，锚点和 99 颗从灯一定会被
+// 厂商效果盖掉；普通效果路径必须在厂商效果之后再补一次这里。
+void signalrgb_paint_overlay_anchors(void) {
+    paint_overlay_range(SIGNALRGB_ANCHOR_START, SIGNALRGB_LOGICAL_LED_COUNT);
 }
 
 // 普通效果路径调用：只有上色层碰到侧灯锚点时才需要补 mirror，避免无谓地

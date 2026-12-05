@@ -88,6 +88,21 @@ def patch_nut108_c(c, base):
         "    }\n"
         "}\n"
         "\n"
+        "// 只镜像侧灯条（物理 RGBLED_NUM..END）。厂商侧灯效果跑完之后补写锚点时用：\n"
+        "// 键区的重复灯珠/孤儿灯在 stock 流程里已经镜像过，这里再镜像会盖掉锁定键。\n"
+        "static void nut108_mirror_bar_leds(void) {\n"
+        "    for (uint8_t i = 0; i < ARRAY_SIZE(mirror_map); i++) {\n"
+        "        uint8_t src = mirror_map[i][0];\n"
+        "        if (src < RGBLED_NUM) {\n"
+        "            continue;\n"
+        "        }\n"
+        "        uint8_t dst = mirror_map[i][1];\n"
+        "        rgb_matrix_set_color(dst, rgb_matrix_ws2812_array[src].r,\n"
+        "                             rgb_matrix_ws2812_array[src].g,\n"
+        "                             rgb_matrix_ws2812_array[src].b);\n"
+        "    }\n"
+        "}\n"
+        "\n"
         "// 厂商的 Caps / Num / Scroll / Win 锁定指示层写在 rgb_matrix_indicators_advanced_kb\n"
         "// 的末尾，而 SignalRGB 的接管 guard 在函数开头就 return —— 那几行永远跑不到，\n"
         "// 指示灯会被律动色盖掉。这里补回同样的语义：亮态每帧写白（推流盖不住），\n"
@@ -191,6 +206,24 @@ def patch_nut108_c(c, base):
 #endif
 """
     c = c.replace(fn_marker, fn_marker + guard, 1)
+
+    # 4b) 普通效果路径的前灯条补丁：厂商 hs_rgblight_increase() 在 indicators
+    # 中段按 confinfo.rgb_light_mode 重刷物理 115–229，会把开头写入的上色层
+    # 锚点和 99 颗从灯全部盖掉（Fn+Back / RL_MOD 切侧灯模式时最明显）。
+    # 必须在厂商效果、指示灯和 blink 任务都跑完之后再补写锚点并只镜像侧灯条。
+    end_marker = "    return true;\n}\n\nbool hs_side_light_switch(void)"
+    assert end_marker in c, "找不到 indicators 函数末尾（return true / hs_side_light_switch）"
+    tail_guard = """#ifdef SIGNALRGB_SUPPORT_ENABLE
+    // 锁定格留色，未锁定格继续跟随固件侧灯效果。只镜像侧灯条，避免把键区
+    // 已经镜像好的重复灯珠/孤儿灯又覆盖一次。
+    signalrgb_paint_overlay_anchors();
+    if (signalrgb_paint_has_anchor()) {
+        nut108_mirror_bar_leds();
+    }
+#endif
+
+"""
+    c = c.replace(end_marker, tail_guard + end_marker, 1)
 
     # 5) housekeeping 短路（sync_mode 会在用户切走灯效时自动释放）
     hk = "void housekeeping_task_user(void) { // loop\n"

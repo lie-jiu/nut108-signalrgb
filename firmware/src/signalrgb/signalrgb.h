@@ -28,7 +28,7 @@
 // 69.x.y 是本通道的语义，与 QMK 上游版本无关；SignalRGB 插件兼容性看 0x22。
 #define SIGNALRGB_FW_VERSION_MAJOR 69
 #define SIGNALRGB_FW_VERSION_MINOR 2
-#define SIGNALRGB_FW_VERSION_PATCH 0
+#define SIGNALRGB_FW_VERSION_PATCH 1
 
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
@@ -132,6 +132,9 @@ void signalrgb_expand_compact(void);
 // 普通效果路径在厂商 Caps/Num 指示器之前调用；SIGNALRGB 接管路径在
 // expand_compact/mirror 之前调用，让指示灯仍能盖住上色键。
 void signalrgb_paint_overlay(void);
+// 前灯条专用覆写（69.2.1 起）：厂商 hs_rgblight_increase() 会在 indicators
+// 中段把物理 115–229 整片重刷，必须等它跑完再补写锚点，否则前灯条永远被盖掉。
+void signalrgb_paint_overlay_anchors(void);
 // 是否有侧灯锚点（逻辑灯 109–129）被锁定：有则在覆写后补一次 mirror。
 bool signalrgb_paint_has_anchor(void);
 
