@@ -28,7 +28,7 @@
 // 69.x.y 是本通道的语义，与 QMK 上游版本无关；SignalRGB 插件兼容性看 0x22。
 #define SIGNALRGB_FW_VERSION_MAJOR 69
 #define SIGNALRGB_FW_VERSION_MINOR 1
-#define SIGNALRGB_FW_VERSION_PATCH 0
+#define SIGNALRGB_FW_VERSION_PATCH 1
 
 enum signalrgb_commands {
     GET_QMK_VERSION = 0x21,
