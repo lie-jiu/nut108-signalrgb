@@ -234,5 +234,6 @@ stock QMK 源码（master，读取日 2026-12-01，本机经代理 7897 拉取�
 注意：stock QMK 只固定到 master 分支，未固定 commit；上面的 SHA-256 用于本次复核，
 严谨引用时应把上游 commit 也固定下来。
 
-本仓库相关固定版本见 [sources.md](sources.md)：固件 `710da0d`，VIA 定义 `6925aee`。
+本仓库相关固定版本：固件 `710da0d`，VIA 定义 `6925aee`（主机的固定记录见
+[nut108-driver 的 sources.md](https://github.com/lie-jiu/nut108-driver/blob/main/docs/baseline/sources.md)）。
 驱动 3D 补灯的提交是 `nut108-driver@3deeff0`。
