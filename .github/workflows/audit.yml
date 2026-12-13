@@ -1,7 +1,7 @@
 name: workflow-audit
 
 # 只审工作流本身：YAML 语法、actionlint 静态检查、zizmor 供应链审计、run 块的 shell 脚本。
-# 与固件构建（build-firmware.yml）分开：这里只关心 .github/ 下的改动，不该拖慢固件编译反馈。
+# 与固件构建（build-firmware.yml）分开：这里只关心 .github/ 下的改动，不该拖慢固件编译的反馈速度。
 
 on:
   push:
@@ -49,16 +49,22 @@ jobs:
 
       # actionlint 自带 workflow 结构 / 表达式 / shellcheck 三层检查。
       # 固定到 1.7.7 并核对官方 checksums.txt，避免“下载一个浮动二进制”。
+      # 注意：压缩包必须按发布包的原始文件名落盘——sha256sum -c 是按 checksums 里
+      # 记录的文件名去磁盘上找文件的，改名成 actionlint.tar.gz 会直接校验失败。
       - name: actionlint（含 run 块的 shellcheck）
         run: |
           set -euo pipefail
           base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
-          curl -fsSL -o /tmp/actionlint.tar.gz "${base}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          asset="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "/tmp/${asset}" "${base}/${asset}"
           curl -fsSL -o /tmp/actionlint.checksums "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
-          (cd /tmp && grep " actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz$" actionlint.checksums | sha256sum -c -)
-          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          (cd /tmp && grep " ${asset}$" actionlint.checksums | sha256sum -c --strict -)
+          tar -xzf "/tmp/${asset}" -C /tmp actionlint
+          # 镜像一般自带 shellcheck；没有才装，省掉一次 apt 索引更新
+          shellcheck --version > /dev/null 2>&1 || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          }
           /tmp/actionlint -color -verbose
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
