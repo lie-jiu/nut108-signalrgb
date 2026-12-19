@@ -1,0 +1,15 @@
+extends: default
+
+rules:
+  # 工作流里有大量长 shell 命令与中文注释，80 列会刷屏
+  line-length: disable
+  document-start: disable
+  comments-indentation: disable
+  # action 固定 SHA 时用 `# v4` 单空格注释，与社区惯例一致
+  comments:
+    min-spaces-from-content: 1
+  empty-lines:
+    max: 2
+    max-end: 1
+  truthy:
+    allowed-values: ['true', 'false', 'on']
