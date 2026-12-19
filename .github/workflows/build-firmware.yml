@@ -25,7 +25,7 @@ jobs:
       QMK_REF: 8e8ae400b32329d3e4e1d0c109406b5ce89acd23
       LIBS: "chibios:qmk/ChibiOS:8bd61b80 chibios-contrib:qmk/ChibiOS-Contrib:ce623329 printf:qmk/printf:c2e3b4e1 lufa:qmk/lufa:549b9732"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve version (release tags must match signalrgb.h)
         run: |
@@ -85,13 +85,13 @@ jobs:
           arm-none-eabi-size "$ELF"
           cd ../out && sha256sum "leku_nut108_signalrgb_v${VERSION}.bin" > SHA256SUMS.txt && cat SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: firmware-v${{ env.VERSION }}
           path: out/*
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: debug-v${{ env.VERSION }}
@@ -104,8 +104,8 @@ jobs:
     env:
       QMK_REF: 8e8ae400b32329d3e4e1d0c109406b5ce89acd23
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: firmware-${{ github.ref_name }}
           path: out
