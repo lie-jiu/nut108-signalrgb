@@ -84,14 +84,29 @@ static uint8_t  arrow_light_action   = 0;
 static uint8_t paint_mask[SIGNALRGB_PAINT_MASK_BYTES];
 static uint8_t paint_hs[SIGNALRGB_LOGICAL_LED_COUNT][2]; // [H, S]
 static bool    paint_enabled = true;
+// mask 在 0x2F 写入时一次性算出并缓存，避免每帧 130+21 次位扫描；
+// paint_last_v 记录上一次用于换算锁定键颜色的全局亮度，变化时置 repaint 脏位。
+static bool    paint_mask_empty    = true;
+static bool    paint_anchor_locked = false;
+static uint8_t paint_last_v        = 0;
 
 static bool signalrgb_paint_mask_is_empty(void) {
-    for (uint8_t i = 0; i < SIGNALRGB_PAINT_MASK_BYTES; i++) {
-        if (paint_mask[i]) {
-            return false;
+    return paint_mask_empty;
+}
+
+// 由 SET_MASK / CLEAR 调用，刷新两份缓存标志。
+static void signalrgb_paint_mask_refresh(void) {
+    paint_mask_empty    = true;
+    paint_anchor_locked = false;
+    for (uint16_t i = 0; i < SIGNALRGB_LOGICAL_LED_COUNT; i++) {
+        if (!(paint_mask[i >> 3] & (1 << (i & 7)))) {
+            continue;
+        }
+        paint_mask_empty = false;
+        if (i >= SIGNALRGB_ANCHOR_START) {
+            paint_anchor_locked = true;
         }
     }
-    return true;
 }
 
 // Wireless builds remap raw_hid_send(); this is the transport-aware sender.
@@ -204,17 +219,23 @@ void signalrgb_expand_compact(void) {
 // 上色层：把锁定灯位重新写回 framebuffer。
 //
 // 调用点：
-//   1. nut108.c 的 rgb_matrix_indicators_advanced_kb() 开头、厂商指示灯之前——
-//      锁键优先于 Caps/Num 之外的基础灯效；
-//   2. SIGNALRGB 接管 guard 里、expand_compact 之后（指示灯补白之前）——律动
-//      的 compact 铺色同样会让位给锁定键；
+//   1. SIGNALRGB 接管 guard 里、expand_compact 之后（指示灯补白之前），仅 repaint
+//      置位时调用——数据变化或全局亮度变化由 signalrgb_tick() 置脏；
+//   2. 普通效果路径在厂商指示灯之前调用（每帧，原厂效果会重刷 framebuffer）；
 //   3. 普通效果路径在厂商 hs_rgblight_increase() 之后，只补写 21 个前灯条锚点
 //      （signalrgb_paint_overlay_anchors）——否则侧灯模式会把锚点整片盖掉。
 //
 // 颜色按当前全局亮度（rgb_matrix_config.hsv.v）换算，和逐键记录 0 的自定义
 // 效果一致：用户调暗整机亮度时，锁定键也会跟着变暗，不会单独刺眼。
 static void paint_overlay_range(uint16_t start, uint16_t end) {
-    if (!paint_enabled) {
+    if (!paint_enabled || paint_mask_empty) {
+        return;
+    }
+    // 没有锁定侧灯锚点时，109..129 的位图必为 0，直接收窄范围。
+    if (!paint_anchor_locked && end > SIGNALRGB_ANCHOR_START) {
+        end = SIGNALRGB_ANCHOR_START;
+    }
+    if (start >= end) {
         return;
     }
     for (uint16_t i = start; i < end; i++) {
@@ -257,15 +278,7 @@ void signalrgb_paint_overlay_anchors(void) {
 // 普通效果路径调用：只有上色层碰到侧灯锚点时才需要补 mirror，避免无谓地
 // 把 99 颗从灯改成锚点色、改变原厂灯效在侧灯条上的观感。
 bool signalrgb_paint_has_anchor(void) {
-    if (!paint_enabled) {
-        return false;
-    }
-    for (uint16_t i = SIGNALRGB_ANCHOR_START; i < SIGNALRGB_LOGICAL_LED_COUNT; i++) {
-        if (paint_mask[i >> 3] & (1 << (i & 7))) {
-            return true;
-        }
-    }
-    return false;
+    return paint_enabled && !paint_mask_empty && paint_anchor_locked;
 }
 
 // 标记下一帧需要重铺。只在本文件内调用：所有会改变可见内容的入口都在这里。
@@ -346,6 +359,12 @@ static void signalrgb_send_response(uint8_t command) {
 void signalrgb_tick(void) {
     if (!rgb_matrix_config.enable) {
         signalrgb_active = false;
+    }
+    // 上色层按全局亮度换算锁定键颜色，而亮度键 / VIA 改亮度不经过 raw HID，
+    // 不会置 repaint 脏位；这里比对缓存，变化时补一次脏位让 guard 重铺。
+    if (rgb_matrix_config.hsv.v != paint_last_v) {
+        paint_last_v = rgb_matrix_config.hsv.v;
+        signalrgb_mark_repaint();
     }
 #ifdef HS_SIDE_LIGHT_MODE_PIN
     if (arrow_light_pending && timer_elapsed32(arrow_light_start) >= arrow_light_duration) {
@@ -696,6 +715,7 @@ static void signalrgb_set_paint_layer(uint8_t *data, uint8_t length) {
                 return;
             }
             memcpy(paint_mask, data + 2, SIGNALRGB_PAINT_MASK_BYTES);
+            signalrgb_paint_mask_refresh();
             paint_enabled = true;
             signalrgb_mark_repaint();
             signalrgb_paint_response(op, PAINT_STATUS_OK);
@@ -732,6 +752,7 @@ static void signalrgb_set_paint_layer(uint8_t *data, uint8_t length) {
         case PAINT_OP_CLEAR:
             memset(paint_mask, 0, sizeof(paint_mask));
             memset(paint_hs, 0, sizeof(paint_hs));
+            signalrgb_paint_mask_refresh();
             paint_enabled = true;
             signalrgb_mark_repaint();
             signalrgb_paint_response(op, PAINT_STATUS_OK);

@@ -132,9 +132,10 @@ void signalrgb_tick(void);
 bool signalrgb_is_compact(void);
 void signalrgb_expand_compact(void);
 
-// 上色层：在固件效果/律动铺完色之后调用，逐帧覆写锁定键。
-// 普通效果路径在厂商 Caps/Num 指示器之前调用；SIGNALRGB 接管路径在
-// expand_compact/mirror 之前调用，让指示灯仍能盖住上色键。
+// 上色层：在固件效果/律动铺完色之后调用，覆写锁定键。
+// 普通效果路径每帧调用（原厂效果会覆盖 framebuffer）；SIGNALRGB 接管路径只在
+// repaint 脏位置起时调用（0x2F 数据变化或全局亮度变化），随后再补 mirror。
+// mask 为空或亮度未变时会直接短路，不逐键扫描。
 void signalrgb_paint_overlay(void);
 // 前灯条专用覆写（69.2.1 起）：厂商 hs_rgblight_increase() 会在 indicators
 // 中段把物理 115–229 整片重刷，必须等它跑完再补写锚点，否则前灯条永远被盖掉。
@@ -142,9 +143,9 @@ void signalrgb_paint_overlay_anchors(void);
 // 是否有侧灯锚点（逻辑灯 109–129）被锁定：有则在覆写后补一次 mirror。
 bool signalrgb_paint_has_anchor(void);
 
-// 接管期重绘脏位：guard 每帧问一次，只有主机改过显示内容才需要重铺 framebuffer。
-// 取走即清零；内容不变时跳过 130+99 次 set_color（30 fps 推流下从 62.5 次/秒降到 30 次/秒，
-// 停推/暂停时降到 0）。
+// 接管期重绘脏位：guard 每帧问一次，只有显示内容需要变化才重铺 framebuffer。
+// 置位来源：0x24/0x2A/0x2B/0x2F、0x25/0x26/0x29、指示灯解锁、全局亮度变化。
+// 取走即清零；内容不变时跳过 130+99 次 set_color 与上色层覆写。
 bool signalrgb_repaint_needed(void);
 // 强制下一帧重铺（不依赖主机改内容）。用于 FN+Win 指示灯解锁后把 Win 键刷回律动色。
 void signalrgb_force_repaint(void);

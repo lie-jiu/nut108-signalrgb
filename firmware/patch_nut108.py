@@ -167,12 +167,10 @@ def patch_nut108_c(c, base):
             if (signalrgb_is_compact()) {
                 signalrgb_expand_compact();
             }
-        }
-        // 上色层在律动铺色之后覆写锁定键；若锁定了侧灯锚点，mirror 必须在
-        // 覆写之后跑，99 颗从灯才能跟着锚点变色。锁定锚点时每帧补镜像：
-        // 上色层按全局亮度换算，用户调亮度不会置 repaint 脏位，但从灯要跟着变。
-        signalrgb_paint_overlay();
-        if (repaint || signalrgb_paint_has_anchor()) {
+            // 上色层在律动铺色之后覆写锁定键；若锁定了侧灯锚点，mirror 必须在
+            // 覆写之后跑，99 颗从灯才能跟着锚点变色。0x2F 数据变化与全局亮度变化
+            // 都会置 repaint 脏位，所以空闲帧无需反复重铺。
+            signalrgb_paint_overlay();
             nut108_mirror_leds();
         }
         // 厂商的 Caps / Num / Scroll / Win 锁定指示层就在本函数的短路之后，接管期
