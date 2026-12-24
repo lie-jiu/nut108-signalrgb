@@ -427,8 +427,8 @@ static void signalrgb_set_levels(uint8_t *data, uint8_t length) {
 //
 // 「⊐」形导光条和右上角方灯不归 rgb_matrix 管：它们挂在 D2 所接的外部灯控
 // 芯片上，固件只能发脉冲——50 ms 切下一档预设、100 ms 加亮度。芯片没有读回
-// 通道，固件也不记档位，所以主机只能「切下一档 / 加亮度」。细节见
-// docs/arrow-area-light.md。
+// 通道，固件也不记档位，所以主机只能「切下一档 / 加亮度」。命令格式见
+// docs/protocol.md 的 0x2C 一节。
 //
 // 为什么同步等到点再拉低：SignalRGB 接管期间 nut108.c 的 housekeeping 被短路
 // （patch_nut108.py 第 5 步），stock 那段「按时长拉低 D2」跑不到，指望不上。

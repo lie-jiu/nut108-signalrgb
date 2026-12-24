@@ -26,6 +26,6 @@ WEIKAV / LEKU 官方**没有公开发布** NUT108 的固件包（`keyboards/leku
 
 原厂固件是厂商的闭源二进制，版权归 WEIKAV / LEKU 所有。放在这里**不是**任何开源许可下的分发，只是给持有同型号设备的人留一条可回滚的路 —— 请勿商用或再次分发。
 
-更稳妥的做法是**自己备份一份**：刷机前把键盘置入 DFU（`342D:DFA0`），用 `wb32-dfu-updater_cli.exe -U` 读回（读回命令与校验方式见 [../../docs/flashing.md](../../docs/flashing.md)）。读回来的文件同样能用于回滚。
+更稳妥的做法是**自己备份一份**：刷机前把键盘置入 DFU（`342D:DFA0`），用 `wb32-dfu-updater_cli.exe -U` 读回。读回来的文件同样能用于回滚；刷机工具与步骤见 [nut108-driver](https://github.com/lie-jiu/nut108-driver)。
 
 > 读回需要先解除读保护（`-t`），这一步有概率连带擦掉 EEPROM 里的键位，所以顺序是：**先备份键位 → 再读固件 → 再刷机**。
