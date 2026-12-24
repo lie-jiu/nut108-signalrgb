@@ -293,6 +293,12 @@ bool signalrgb_sync_mode(void) {
         signalrgb_active  = false;
         return false;
     }
+    // 关灯/挂起恢复后：QMK 的 rgb_matrix_none(init=true) 已把帧缓冲清黑，
+    // 且 housekeeping 期间 signalrgb_is_active() 会把 active 清掉。
+    // 重新接管时置脏，保证下一帧把律动画面重铺回来。
+    if (!signalrgb_active) {
+        signalrgb_mark_repaint();
+    }
     signalrgb_active = true;
     return true;
 }
@@ -301,7 +307,17 @@ bool signalrgb_sync_mode(void) {
 //
 // 用户按 Fn 切走灯效后，缓存最多滞后一帧（16 ms）才失效；这期间 housekeeping
 // 会少跑一次电池/心跳查询，肉眼无感，下一次 flush 就恢复正常。
+//
+// QMK 在 rgb_matrix_config.enable=0（关灯/挂起）时 effect=0，不会调用
+// rgb_matrix_indicators_advanced()，sync_mode() 也就没机会刷新缓存。
+// 这里顺手把 active 清掉：否则 housekeeping 会被永久短路，电量 INQVOL、
+// 充电状态上报、Win/Mac 层同步与无线睡眠配置全部停摆；重新开灯时
+// sync_mode() 也会据此置脏重铺被 rgb_matrix_none 清黑的帧缓冲。
 bool signalrgb_is_active(void) {
+    if (!rgb_matrix_config.enable) {
+        signalrgb_active = false;
+        return false;
+    }
     return signalrgb_active;
 }
 
