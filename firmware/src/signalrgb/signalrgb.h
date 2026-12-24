@@ -85,6 +85,7 @@ enum signalrgb_arrow_status {
     ARROW_LIGHT_OK             = 0,
     ARROW_LIGHT_UNKNOWN_ACTION = 1,
     ARROW_LIGHT_UNSUPPORTED    = 2,
+    ARROW_LIGHT_BUSY           = 3,
 };
 
 enum signalrgb_responses {
@@ -123,6 +124,9 @@ bool signalrgb_sync_mode(void);
 // 同一判断的缓存版本（housekeeping 用）：不读 rgb_matrix_config.mode，
 // 取上一帧 sync_mode() 的结果。用户切走灯效后最多滞后一帧。
 bool signalrgb_is_active(void);
+// 每轮主循环最先调用（housekeeping 短路之前）：清关灯时的 active 缓存、
+// 推进 0x2C 非阻塞脉冲并在到点时补发响应。
+void signalrgb_tick(void);
 
 // 精简模式：host 只推 21 颗锚点，固件把每颗锚点铺满它那一列的按键。
 bool signalrgb_is_compact(void);

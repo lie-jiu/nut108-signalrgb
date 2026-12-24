@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "gpio.h"
-#include "wait.h"
+#include "timer.h"
 
 #ifdef WIRELESS_ENABLE
 #    include "wireless.h"
@@ -67,6 +67,14 @@ static bool    signalrgb_active = false;
 // framebuffer 是唯一显示来源，接管期没有别的东西会覆盖它，跳过重写 = 显示不变。
 // 置位来源见 led_streaming / set_levels / frame_commit / set_compact / mode_*。
 static bool    signalrgb_repaint_pending = false;
+
+#ifdef HS_SIDE_LIGHT_MODE_PIN
+// 0x2C 非阻塞脉冲状态（详见下方 0x2C 一节）；signalrgb_tick() 与命令处理共用。
+static bool     arrow_light_pending  = false;
+static uint32_t arrow_light_start    = 0;
+static uint32_t arrow_light_duration = 0;
+static uint8_t  arrow_light_action   = 0;
+#endif
 
 // ---- 上色层（0x2F，69.2.0 起）-------------------------------------------
 //
@@ -294,7 +302,7 @@ bool signalrgb_sync_mode(void) {
         return false;
     }
     // 关灯/挂起恢复后：QMK 的 rgb_matrix_none(init=true) 已把帧缓冲清黑，
-    // 且 housekeeping 期间 signalrgb_is_active() 会把 active 清掉。
+    // 且 housekeeping 期间 signalrgb_tick() 会把 active 清掉。
     // 重新接管时置脏，保证下一帧把律动画面重铺回来。
     if (!signalrgb_active) {
         signalrgb_mark_repaint();
@@ -307,18 +315,9 @@ bool signalrgb_sync_mode(void) {
 //
 // 用户按 Fn 切走灯效后，缓存最多滞后一帧（16 ms）才失效；这期间 housekeeping
 // 会少跑一次电池/心跳查询，肉眼无感，下一次 flush 就恢复正常。
-//
-// QMK 在 rgb_matrix_config.enable=0（关灯/挂起）时 effect=0，不会调用
-// rgb_matrix_indicators_advanced()，sync_mode() 也就没机会刷新缓存。
-// 这里顺手把 active 清掉：否则 housekeeping 会被永久短路，电量 INQVOL、
-// 充电状态上报、Win/Mac 层同步与无线睡眠配置全部停摆；重新开灯时
-// sync_mode() 也会据此置脏重铺被 rgb_matrix_none 清黑的帧缓冲。
+// rgb_matrix_config.enable 的清除由 signalrgb_tick() 完成，这里保持纯读。
 bool signalrgb_is_active(void) {
-    if (!rgb_matrix_config.enable) {
-        signalrgb_active = false;
-        return false;
-    }
-    return signalrgb_active;
+    return signalrgb_active && rgb_matrix_config.enable;
 }
 
 static void signalrgb_reset_response(uint8_t command) {
@@ -333,6 +332,31 @@ static void signalrgb_send_current_response(void) {
 static void signalrgb_send_response(uint8_t command) {
     signalrgb_reset_response(command);
     signalrgb_send_current_response();
+}
+
+// 主循环每轮调用，位置在 housekeeping_task_user() 最前面、短路之前。
+//
+// 1) QMK 在 rgb_matrix_config.enable=0（关灯/挂起）时 effect=0，不会调用
+//    rgb_matrix_indicators_advanced()，sync_mode() 也就没机会刷新缓存。
+//    这里清掉 active：否则 housekeeping 会被永久短路，电量 INQVOL、充电状态
+//    上报、Win/Mac 层同步与无线睡眠配置全部停摆；重新开灯时 sync_mode()
+//    也会据此置脏重铺被 rgb_matrix_none 清黑的帧缓冲。
+// 2) 推进 0x2C 的非阻塞脉冲：到点拉低 D2 并补发响应。放在短路之前，保证
+//    接管期、关灯、切走灯效等任何状态下都不会把 D2 留高。
+void signalrgb_tick(void) {
+    if (!rgb_matrix_config.enable) {
+        signalrgb_active = false;
+    }
+#ifdef HS_SIDE_LIGHT_MODE_PIN
+    if (arrow_light_pending && timer_elapsed32(arrow_light_start) >= arrow_light_duration) {
+        gpio_write_pin_low(HS_SIDE_LIGHT_MODE_PIN);
+        arrow_light_pending = false;
+        signalrgb_reset_response(SET_ARROW_LIGHT);
+        response[1] = arrow_light_action;
+        response[2] = ARROW_LIGHT_OK;
+        signalrgb_send_current_response();
+    }
+#endif
 }
 
 static void get_qmk_version(void) {
@@ -446,11 +470,12 @@ static void signalrgb_set_levels(uint8_t *data, uint8_t length) {
 // 通道，固件也不记档位，所以主机只能「切下一档 / 加亮度」。命令格式见
 // docs/protocol.md 的 0x2C 一节。
 //
-// 为什么同步等到点再拉低：SignalRGB 接管期间 nut108.c 的 housekeeping 被短路
-// （patch_nut108.py 第 5 步），stock 那段「按时长拉低 D2」跑不到，指望不上。
-// 这里自己保证：函数返回时 D2 一定是低电平，没有任何一条路径会把它留高。
-// 代价是主循环阻塞 50–100 ms（与用户按住 Fn+[ / Fn+] 等价），只发生在主机
-// 显式点击时，不进入任何周期性路径。
+// SignalRGB 接管期间 nut108.c 的 housekeeping 被短路（patch_nut108.py 第 5 步），
+// stock 那段「按时长拉低 D2」跑不到，指望不上。这里用非阻塞状态机：raw HID
+// 回调只拉高 D2 并记录到期时间，signalrgb_tick() 在每轮主循环（housekeeping 开头、
+// 短路之前）检查到点拉低并回响应。既不阻塞按键扫描和 WS2812 flush，又保证
+// 「status=0 时 D2 已回到低电平」的协议语义；即便中途关灯或切走灯效，tick
+// 仍会跑完脉冲，不会把 D2 留高。
 #ifdef HS_SIDE_LIGHT_MODE_PIN
 #    ifndef HS_SIDE_LIGHT_DEFAULT_TIMER
 #        define HS_SIDE_LIGHT_DEFAULT_TIMER 50
@@ -459,39 +484,51 @@ static void signalrgb_set_levels(uint8_t *data, uint8_t length) {
 #        define HS_SIDE_LIGHT_VAI_TIMER 100
 #    endif
 
-static uint8_t arrow_light_pulse(uint8_t action) {
-    uint32_t duration;
-    switch (action) {
-        case ARROW_LIGHT_MODE_NEXT:
-            duration = HS_SIDE_LIGHT_DEFAULT_TIMER;
-            break;
-        case ARROW_LIGHT_BRIGHTNESS_UP:
-            duration = HS_SIDE_LIGHT_VAI_TIMER;
-            break;
-        default:
-            return ARROW_LIGHT_UNKNOWN_ACTION;
-    }
-    gpio_write_pin_high(HS_SIDE_LIGHT_MODE_PIN);
-    wait_ms(duration);
-    gpio_write_pin_low(HS_SIDE_LIGHT_MODE_PIN);
-    return ARROW_LIGHT_OK;
-}
-#endif
-
-// 回 [0x2C, action, status]：status 非 0 时主机据此报错，不靠猜。
+// 成功时只启动脉冲，响应由 signalrgb_tick() 在脉冲结束后补发；
+// 错误分支立即回 [0x2C, action, status]，主机据此报错，不靠猜。
 static void signalrgb_arrow_light(uint8_t *data) {
     const uint8_t action = data[1];
-#ifdef HS_SIDE_LIGHT_MODE_PIN
-    const uint8_t status = arrow_light_pulse(action);
-#else
-    // 别的键盘（如 nut65 移植）没有这根脚：明确回「不支持」而不是假装成功。
-    const uint8_t status = ARROW_LIGHT_UNSUPPORTED;
-#endif
+    uint8_t status       = ARROW_LIGHT_OK;
+
+    if (arrow_light_pending) {
+        // 上一发脉冲还没结束：直接合并会拉出一段更长的脉宽（如 50+50=100 ms）
+        // 触发错误的外部芯片动作，所以明确拒掉这一发。
+        status = ARROW_LIGHT_BUSY;
+    } else {
+        switch (action) {
+            case ARROW_LIGHT_MODE_NEXT:
+                arrow_light_duration = HS_SIDE_LIGHT_DEFAULT_TIMER;
+                break;
+            case ARROW_LIGHT_BRIGHTNESS_UP:
+                arrow_light_duration = HS_SIDE_LIGHT_VAI_TIMER;
+                break;
+            default:
+                status = ARROW_LIGHT_UNKNOWN_ACTION;
+                break;
+        }
+        if (status == ARROW_LIGHT_OK) {
+            arrow_light_action = action;
+            arrow_light_start  = timer_read32();
+            arrow_light_pending = true;
+            gpio_write_pin_high(HS_SIDE_LIGHT_MODE_PIN);
+            return;
+        }
+    }
+
     signalrgb_reset_response(SET_ARROW_LIGHT);
     response[1] = action;
     response[2] = status;
     signalrgb_send_current_response();
 }
+#else
+// 别的键盘（如 nut65 移植）没有这根脚：明确回「不支持」而不是假装成功。
+static void signalrgb_arrow_light(uint8_t *data) {
+    signalrgb_reset_response(SET_ARROW_LIGHT);
+    response[1] = data[1];
+    response[2] = ARROW_LIGHT_UNSUPPORTED;
+    signalrgb_send_current_response();
+}
+#endif
 
 // ---- 读色与状态（0x2D / 0x2E，69.1.0 起）---------------------------------
 //

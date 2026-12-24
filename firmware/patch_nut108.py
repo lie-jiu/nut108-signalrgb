@@ -229,6 +229,8 @@ def patch_nut108_c(c, base):
     hk = "void housekeeping_task_user(void) { // loop\n"
     assert hk in c, "找不到 housekeeping_task_user"
     c = c.replace(hk, hk + """#ifdef SIGNALRGB_SUPPORT_ENABLE
+    // 短路之前先跑每轮 tick：关灯时清 active 缓存、推进 0x2C 非阻塞脉冲。
+    signalrgb_tick();
     // 读上一帧 sync_mode() 的缓存结果，不再重复读 rgb_matrix_config.mode；
     // 用户切走灯效后最多滞后一帧（16 ms），下一次 flush 就恢复正常执行。
     if (signalrgb_is_active()) {
